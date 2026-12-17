@@ -185,6 +185,11 @@ grant select, insert, update, delete on public.check_ins   to authenticated;
 grant select, insert, update         on public.coach_notes to authenticated;
 grant select, insert                 on public.contact_log to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
+-- The invite-member function uses the admin (service_role) key; newer projects don't grant it automatically.
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant execute on all functions in schema public to service_role;
 
 -- ---------- Live updates: coaches see new check-ins without refreshing ----------
 do $$ begin
