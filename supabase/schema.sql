@@ -1,14 +1,17 @@
 -- =====================================================================
 -- Movement check-in portal: database setup
 -- Paste this whole file into Supabase > SQL Editor > New query > Run.
--- Safe to run once on a new, empty project.
+-- Safe to run more than once: it only adds what is missing and never deletes data.
 -- =====================================================================
 
 -- ---------- Roles ----------
-create type public.app_role as enum ('member', 'coach', 'admin');
+do $$ begin
+  create type public.app_role as enum ('member', 'coach', 'admin');
+exception when duplicate_object then null;
+end $$;
 
 -- ---------- People (one row per login) ----------
-create table public.profiles (
+create table if not exists public.profiles (
   id                 uuid primary key references auth.users(id) on delete cascade,
   email              text,
   full_name          text not null default '',
@@ -26,7 +29,7 @@ create table public.profiles (
 );
 
 -- ---------- Daily entries members submit ----------
-create table public.check_ins (
+create table if not exists public.check_ins (
   id          bigint generated always as identity primary key,
   member_id   uuid not null references public.profiles(id) on delete cascade,
   entry_date  date not null,
@@ -40,10 +43,10 @@ create table public.check_ins (
   updated_at  timestamptz not null default now(),
   unique (member_id, entry_date)
 );
-create index check_ins_date_idx on public.check_ins (entry_date);
+create index if not exists check_ins_date_idx on public.check_ins (entry_date);
 
 -- ---------- Private coach notes (members never see these) ----------
-create table public.coach_notes (
+create table if not exists public.coach_notes (
   member_id  uuid primary key references public.profiles(id) on delete cascade,
   notes      text not null default '',
   updated_by uuid references public.profiles(id) on delete set null,
@@ -51,7 +54,7 @@ create table public.coach_notes (
 );
 
 -- ---------- History of coach check-ins (who contacted whom, when) ----------
-create table public.contact_log (
+create table if not exists public.contact_log (
   id           bigint generated always as identity primary key,
   member_id    uuid not null references public.profiles(id) on delete cascade,
   coach_id     uuid references public.profiles(id) on delete set null,
@@ -80,6 +83,7 @@ begin
   return new;
 end $$;
 
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
@@ -107,6 +111,7 @@ begin
   return new;
 end $$;
 
+drop trigger if exists guard_profile on public.profiles;
 create trigger guard_profile
   before update on public.profiles
   for each row execute function public.guard_profile_update();
@@ -118,6 +123,7 @@ begin
   return new;
 end $$;
 
+drop trigger if exists check_ins_touch on public.check_ins;
 create trigger check_ins_touch
   before update on public.check_ins
   for each row execute function public.touch_updated_at();
@@ -129,8 +135,10 @@ alter table public.coach_notes enable row level security;
 alter table public.contact_log enable row level security;
 
 -- Profiles: you see yourself; coaches and admins see everyone.
+drop policy if exists "profiles read" on public.profiles;
 create policy "profiles read"   on public.profiles for select to authenticated
   using (id = auth.uid() or public.is_staff());
+drop policy if exists "profiles update" on public.profiles;
 create policy "profiles update" on public.profiles for update to authenticated
   using (id = auth.uid() or public.is_staff())
   with check (id = auth.uid() or public.is_staff());
@@ -138,20 +146,29 @@ create policy "profiles update" on public.profiles for update to authenticated
 -- removed by deleting the user in Supabase > Authentication > Users.
 
 -- Check-ins: members read and write only their own; coaches and admins read all.
+drop policy if exists "check_ins read" on public.check_ins;
 create policy "check_ins read"          on public.check_ins for select to authenticated
   using (member_id = auth.uid() or public.is_staff());
+drop policy if exists "check_ins member insert" on public.check_ins;
 create policy "check_ins member insert" on public.check_ins for insert to authenticated
   with check (member_id = auth.uid());
+drop policy if exists "check_ins member update" on public.check_ins;
 create policy "check_ins member update" on public.check_ins for update to authenticated
   using (member_id = auth.uid()) with check (member_id = auth.uid());
+drop policy if exists "check_ins admin delete" on public.check_ins;
 create policy "check_ins admin delete"  on public.check_ins for delete to authenticated
   using (public.is_admin());
 
 -- Coach notes and contact history: coaches and admins only.
+drop policy if exists "notes staff read" on public.coach_notes;
 create policy "notes staff read"   on public.coach_notes for select to authenticated using (public.is_staff());
+drop policy if exists "notes staff insert" on public.coach_notes;
 create policy "notes staff insert" on public.coach_notes for insert to authenticated with check (public.is_staff());
+drop policy if exists "notes staff update" on public.coach_notes;
 create policy "notes staff update" on public.coach_notes for update to authenticated using (public.is_staff()) with check (public.is_staff());
+drop policy if exists "log staff read" on public.contact_log;
 create policy "log staff read"     on public.contact_log for select to authenticated using (public.is_staff());
+drop policy if exists "log staff insert" on public.contact_log;
 create policy "log staff insert"   on public.contact_log for insert to authenticated with check (public.is_staff() and coach_id = auth.uid());
 
 -- ---------- Table permissions (logged-in users only; nothing for anonymous visitors) ----------
@@ -163,4 +180,14 @@ grant select, insert                 on public.contact_log to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
 -- ---------- Live updates: coaches see new check-ins without refreshing ----------
-alter publication supabase_realtime add table public.check_ins;
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'check_ins') then
+    alter publication supabase_realtime add table public.check_ins;
+  end if;
+end $$;
+
+-- ---------- Profiles for anyone invited before this script first ran ----------
+insert into public.profiles (id, email)
+select u.id, u.email from auth.users u
+where not exists (select 1 from public.profiles p where p.id = u.id);
