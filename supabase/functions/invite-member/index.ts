@@ -17,12 +17,28 @@ const posInt = (v: unknown, fallback: number) => {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 
+// The admin key: projects on the new API keys get SUPABASE_SECRET_KEYS (a JSON list of sb_secret_ keys);
+// older projects get SUPABASE_SERVICE_ROLE_KEY. Use whichever this project has.
+function adminKey(): string {
+  const raw = Deno.env.get('SUPABASE_SECRET_KEYS');
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw);
+      const k = keys.default ?? Object.values(keys)[0];
+      if (typeof k === 'string' && k) return k;
+    } catch { /* fall through */ }
+  }
+  const legacy = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (legacy) return legacy;
+  throw new Error('No admin key available to the function.');
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return reply({ error: 'Use POST' }, 405);
 
   try {
-    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, adminKey(), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
@@ -30,7 +46,8 @@ Deno.serve(async (req) => {
     const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     const { data: who, error: whoErr } = await admin.auth.getUser(token);
     if (whoErr || !who?.user) return reply({ error: 'Please sign in again.' }, 401);
-    const { data: me } = await admin.from('profiles').select('role').eq('id', who.user.id).single();
+    const { data: me, error: meErr } = await admin.from('profiles').select('role').eq('id', who.user.id).maybeSingle();
+    if (meErr) return reply({ error: 'The invite function could not read the database: ' + meErr.message }, 500);
     if (!me || !['coach', 'admin'].includes(me.role)) return reply({ error: 'Only coaches and admins can add members.' }, 403);
 
     // 2. Check the details.
