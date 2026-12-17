@@ -42,7 +42,8 @@ function evaluate(c, logs, today){
   const stats = {
     weight: last.weight, bf: [...sorted].reverse().find(l => l.bf != null)?.bf ?? null,
     kcal: avg(num(l7,'kcalIn')), prot: avg(num(l7,'protein')), burn: avg(num(l7,'kcalOut')),
-    logged7: l7.length, gap
+    logged7: l7.length, gap,
+    sleep: avg(num(l7,'sleep')), mood: avg(num(l7,'mood')), steps: avg(num(l7,'steps'))
   };
   const wpts = l14.filter(l => l.weight != null).map(l => [14 - daysBetween(l.date, today), l.weight]);
   const slope = regressionPerWeek(wpts);
@@ -70,6 +71,15 @@ function evaluate(c, logs, today){
     else if (c.goal === 'gain' && stats.slopePct < -0.05) flags.push({ sev:'med', title:'Not gaining as planned', detail:'Weight trend is flat or slipping against a muscle gain goal.' });
     else if (c.goal === 'maintain' && Math.abs(stats.slopePct) > 0.7) flags.push({ sev:'med', title:'Weight drifting from maintenance', detail:'Trend is about ' + (slope>0?'+':'-') + w + 'kg per week.' });
   }
+  [['sleep','Sleep','sleepNote'],['mood','Mood','moodNote']].forEach(([k, label, nk]) => {
+    const rated = l7.filter(l => l[k] != null), low = rated.filter(l => l[k] < 6);
+    if (!low.length) return;
+    const latest = low[low.length-1], worst = Math.min(...low.map(l => l[k]));
+    const said = latest[nk] ? ' They said: \u201C' + latest[nk] + '\u201D' : '';
+    flags.push({ sev: (worst <= 3 || low.length >= 3) ? 'high' : 'med',
+      title: label + ' rated low (' + latest[k] + '/10' + (low.length > 1 ? ', ' + low.length + ' times this week' : '') + ')',
+      detail: 'Lowest this week ' + worst + '/10, latest on ' + fmtDate(latest.date) + '.' + said });
+  });
   if (l7.length >= 6) flags.push({ sev:'good', title:'Consistent logging', detail:'Entries on ' + l7.length + ' of the last 7 days. Worth recognising.' });
   if (!flags.some(f => f.sev === 'high' || f.sev === 'med')) flags.unshift({ sev:'good', title:'On track', detail:'Intake, protein and weight trend are all within range of their targets.' });
   return { flags, stats };
@@ -91,7 +101,7 @@ const S = {
   people:[], staff:[], members:[], logs:{}, notes:{},
   sel:null, coachFilter:'all', search:'', showArchived:false,
   intent:null, draft:'', markDone:true, formDate:null,
-  loginSent:false, loginErr:'', channel:null, pending:false
+  loginSent:false, loginErr:'', channel:null, pending:false, onboard:false, onboardErr:'', onboardBusy:false
 };
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -112,7 +122,8 @@ function toClient(p){
     start:p.start_date, lastCheckIn:p.last_coach_contact, active:p.active };
 }
 const n = v => v == null ? null : Number(v);
-const toLog = r => ({ date:r.entry_date, kcalIn:n(r.kcal_in), kcalOut:n(r.kcal_out), protein:n(r.protein), weight:n(r.weight), bf:n(r.body_fat), note:r.note || '' });
+const toLog = r => ({ date:r.entry_date, kcalIn:n(r.kcal_in), kcalOut:n(r.kcal_out), protein:n(r.protein), weight:n(r.weight), bf:n(r.body_fat), note:r.note || '',
+  sleep:n(r.sleep_rating), mood:n(r.mood_rating), steps:n(r.steps), sleepNote:r.sleep_note || '', moodNote:r.mood_note || '' });
 const byId = id => S.members.find(c => c.id === id) || S.people.map(toClient).find(c => c.id === id);
 const logsOf = id => S.logs[id] || [];
 const evalFor = c => evaluate(c, logsOf(c.id), todayStr());
@@ -223,6 +234,12 @@ function vLogin(){
 }
 
 /* ---------- Member: today's check-in ---------- */
+function ratingHtml(name, label, value, note, prompt){
+  const low = value != null && value < 6;
+  return '<fieldset class="rating"><legend>'+label+' <span class="muted">1 = awful, 10 = brilliant</span></legend><div class="scale">' +
+    Array.from({length:10}, (_, i) => i + 1).map(v => '<label class="pip"><input type="radio" name="'+name+'" value="'+v+'"'+(value===v?' checked':'')+' required><span>'+v+'</span></label>').join('') +
+    '</div><label class="lownote" id="'+name+'NoteWrap"'+(low?'':' hidden')+'>'+prompt+'<textarea name="'+name+'Note" rows="2"'+(low?' required':'')+'>'+esc(note||'')+'</textarea></label></fieldset>';
+}
 function vToday(){
   const T = todayStr(); const d = S.formDate || T;
   const e = logsOf(S.me.id).find(l => l.date === d) || {};
@@ -233,7 +250,9 @@ function vToday(){
     '<form id="logForm"><label>Date<input type="date" id="formDate" name="date" value="'+d+'" min="'+addDays(T,-7)+'" max="'+T+'" required></label>' +
     '<div class="two"><label>Calories tracked<input name="kcalIn" type="number" min="0" inputmode="numeric" value="'+val(e.kcalIn)+'" required></label><label>Calories burned<input name="kcalOut" type="number" min="0" inputmode="numeric" value="'+val(e.kcalOut)+'" required></label></div>' +
     '<div class="two"><label>Protein (g)<input name="protein" type="number" min="0" inputmode="numeric" value="'+val(e.protein)+'" required></label><label>Weight (kg)<input name="weight" type="number" step="0.1" min="1" inputmode="decimal" value="'+val(e.weight)+'" required></label></div>' +
-    '<label>Body fat % (optional)<input name="bf" type="number" step="0.1" min="0" max="70" inputmode="decimal" value="'+val(e.bf)+'"></label>' +
+    '<div class="two"><label>Steps<input name="steps" type="number" min="0" inputmode="numeric" value="'+val(e.steps)+'" required></label><label>Body fat % (optional)<input name="bf" type="number" step="0.1" min="0" max="70" inputmode="decimal" value="'+val(e.bf)+'"></label></div>' +
+    ratingHtml('sleep', 'How well did you sleep?', e.sleep, e.sleepNote, 'What\u2019s been affecting your sleep?') +
+    ratingHtml('mood', 'How\u2019s your mood today?', e.mood, e.moodNote, 'Want to tell your coach what\u2019s going on?') +
     '<label>Anything your coach should know?<textarea name="note" rows="3">'+esc(e.note||'')+'</textarea></label>' +
     '<button class="btn" type="submit">'+(e.date ? 'Update my check-in' : 'Send to my coach')+'</button></form></div>';
 }
@@ -254,6 +273,9 @@ function metricsHtml(stats){
     '<div class="metric"><b>'+(stats.kcal!=null?Math.round(stats.kcal):'No data')+'</b><span>Avg calories in (7 days)</span></div>' +
     '<div class="metric"><b>'+(stats.burn!=null?Math.round(stats.burn):'No data')+'</b><span>Avg calories burned</span></div>' +
     '<div class="metric"><b>'+(stats.prot!=null?Math.round(stats.prot)+'g':'No data')+'</b><span>Avg protein</span></div>' +
+    '<div class="metric"><b>'+(stats.sleep!=null?fmt1(stats.sleep)+'/10':'No data')+'</b><span>Avg sleep rating</span></div>' +
+    '<div class="metric"><b>'+(stats.mood!=null?fmt1(stats.mood)+'/10':'No data')+'</b><span>Avg mood rating</span></div>' +
+    '<div class="metric"><b>'+(stats.steps!=null?Math.round(stats.steps).toLocaleString('en-GB'):'No data')+'</b><span>Avg daily steps</span></div>' +
     '<div class="metric"><b>'+(stats.logged7||0)+' / 7</b><span>Days logged this week</span></div></div>';
 }
 function chartsHtml(L, c, T){
@@ -262,12 +284,16 @@ function chartsHtml(L, c, T){
     chart('Weight (kg)', [{name:'Weight',color:'var(--brand)',pts:pts('weight')}], {fmt:fmt1}) +
     chart('Body fat (%)', [{name:'Body fat',color:'var(--brand2)',pts:pts('bf')}], {fmt:fmt1}) +
     chart('Calories in and out', [{name:'In',color:'var(--green)',pts:pts('kcalIn')},{name:'Burned',color:'var(--amber)',pts:pts('kcalOut')}], {target:c.kcalT}) +
-    chart('Protein (g)', [{name:'Protein',color:'var(--brand)',pts:pts('protein')}], {target:c.protT}) + '</div>';
+    chart('Protein (g)', [{name:'Protein',color:'var(--brand)',pts:pts('protein')}], {target:c.protT}) +
+    chart('Sleep and mood (1 to 10)', [{name:'Sleep',color:'var(--brand2)',pts:pts('sleep')},{name:'Mood',color:'var(--amber)',pts:pts('mood')}], {target:6, targetLabel:'Dashed line: 6, below this is flagged'}) +
+    chart('Steps', [{name:'Steps',color:'var(--green)',pts:pts('steps')}]) + '</div>';
 }
 function entriesTable(L){
-  const rows = [...L].reverse().slice(0, 14).map(l => '<tr><td>'+fmtDate(l.date)+'</td><td>'+(l.kcalIn??'')+'</td><td>'+(l.kcalOut??'')+'</td><td>'+(l.protein!=null?l.protein+'g':'')+'</td><td>'+(l.weight!=null?l.weight+' kg':'')+'</td><td>'+(l.bf!=null?l.bf+'%':'')+'</td><td class="muted small">'+esc(l.note)+'</td></tr>').join('');
-  return '<details class="card mt" open><summary>Recent entries</summary><div class="wrap"><table><thead><tr><th>Date</th><th>Calories in</th><th>Burned</th><th>Protein</th><th>Weight</th><th>Body fat</th><th>Note</th></tr></thead><tbody>' +
-    (rows || '<tr><td colspan="7" class="empty">No entries yet.</td></tr>') + '</tbody></table></div></details>';
+  const rt = v => v == null ? '' : '<span class="'+(v < 6 ? 'bad' : '')+'">'+v+'/10</span>';
+  const notes = l => [l.sleepNote && 'Sleep: ' + l.sleepNote, l.moodNote && 'Mood: ' + l.moodNote, l.note].filter(Boolean).map(esc).join('<br>');
+  const rows = [...L].reverse().slice(0, 14).map(l => '<tr><td>'+fmtDate(l.date)+'</td><td>'+(l.kcalIn??'')+'</td><td>'+(l.kcalOut??'')+'</td><td>'+(l.protein!=null?l.protein+'g':'')+'</td><td>'+(l.weight!=null?l.weight+' kg':'')+'</td><td>'+(l.bf!=null?l.bf+'%':'')+'</td><td>'+(l.steps!=null?l.steps.toLocaleString('en-GB'):'')+'</td><td>'+rt(l.sleep)+'</td><td>'+rt(l.mood)+'</td><td class="muted small">'+notes(l)+'</td></tr>').join('');
+  return '<details class="card mt" open><summary>Recent entries</summary><div class="wrap"><table class="entries"><thead><tr><th>Date</th><th>Calories in</th><th>Burned</th><th>Protein</th><th>Weight</th><th>Body fat</th><th>Steps</th><th>Sleep</th><th>Mood</th><th>Notes</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="10" class="empty">No entries yet.</td></tr>') + '</tbody></table></div></details>';
 }
 
 function chart(title, series, o = {}){
@@ -287,7 +313,7 @@ function chart(title, series, o = {}){
     svg += '<polyline fill="none" stroke-width="2" stroke-linejoin="round" points="'+s.pts.map(p=>X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join(' ')+'" style="stroke:'+s.color+'"/>';
     const lp = s.pts[s.pts.length-1]; svg += '<circle cx="'+X(lp[0]).toFixed(1)+'" cy="'+Y(lp[1]).toFixed(1)+'" r="3.5" style="fill:'+s.color+'"/>'; });
   svg += '</svg>';
-  const lg = '<div class="legend">'+cut.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join('')+(o.target!=null?'<span>Dashed line: target</span>':'')+'</div>';
+  const lg = '<div class="legend">'+cut.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join('')+(o.target!=null?'<span>'+(o.targetLabel||'Dashed line: target')+'</span>':'')+'</div>';
   return '<div class="chart"><h4>'+title+'</h4>'+lg+svg+'</div>';
 }
 
@@ -360,7 +386,9 @@ function vMembers(){
   const coachOpts = sel => '<option value="">Unassigned</option>' + S.staff.map(s => '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+esc(s.name)+'</option>').join('');
   const ragOpts = sel => ['R','A','G'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+RAGNAME[r]+'</option>').join('');
   const f = (c, field, type, val, cls) => '<input type="'+type+'" class="'+(cls||'')+'" data-field="'+field+'" data-id="'+c.id+'" value="'+esc(val)+'"'+(field==='full_name'?' placeholder="Add name"':'')+' aria-label="'+field.replace('_',' ')+' for '+esc(c.name)+'">';
-  return '<div class="top"><div><h1>Members</h1><p>Changes save as soon as you leave a box. New members appear here once they have been invited (see the setup guide).</p></div></div>' +
+  return '<div class="top"><div><h1>Members</h1><p>Changes save as soon as you leave a box.</p></div>' +
+    (S.onboard ? '' : '<button class="btn" data-act="onboardOpen">Onboard new member</button>') + '</div>' +
+    (S.onboard ? onboardHtml(coachOpts, ragOpts) : '') +
     '<div class="card"><div class="bar"><input type="search" id="search" placeholder="Search name, email, phone or coach" value="'+esc(S.search)+'" aria-label="Search members">' +
     '<label class="small muted"><input type="checkbox" id="showArchived" '+(S.showArchived?'checked':'')+'> Show archived</label></div>' +
     '<div class="wrap mtable"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Accountability</th><th>Coach</th><th>Goal</th><th>kcal</th><th>Protein</th><th>Start date</th><th>Active</th></tr></thead><tbody>' +
@@ -372,11 +400,46 @@ function vMembers(){
      || '<tr><td colspan="10" class="empty">No members match.</td></tr>') + '</tbody></table></div></div>';
 }
 
+function onboardHtml(coachOpts, ragOpts){
+  const myDefault = S.me.role === 'coach' ? S.me.id : '';
+  return '<form id="onboardForm" class="card onboard"><div class="bar"><div class="grow"><h2>Onboard a new member</h2><p class="muted small">They\u2019ll get an email invite to sign in. Their details are saved straight away.</p></div></div>' +
+    '<div class="fields2">' +
+      '<label>Full name<input name="full_name" required autocomplete="off"></label>' +
+      '<label>Email<input name="email" type="email" required autocomplete="off"></label>' +
+      '<label>Phone (for WhatsApp)<input name="phone" type="tel" autocomplete="off"></label>' +
+      '<label>Accountability<select name="rag">'+ragOpts('G')+'</select></label>' +
+      '<label>Coach<select name="coach_id">'+coachOpts(myDefault)+'</select></label>' +
+      '<label>Goal<select name="goal">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'">'+l+'</option>').join('')+'</select></label>' +
+      '<label>Calorie target<input name="kcal_target" type="number" min="1" value="2000" required></label>' +
+      '<label>Protein target (g)<input name="protein_target" type="number" min="1" value="120" required></label>' +
+      '<label>Start date<input name="start_date" type="date" value="'+todayStr()+'" required></label>' +
+    '</div>' + (S.onboardErr ? '<p class="err mt">'+esc(S.onboardErr)+'</p>' : '') +
+    '<div class="bar mt"><button class="btn" type="submit"'+(S.onboardBusy?' disabled':'')+'>'+(S.onboardBusy?'Sending invite\u2026':'Send invite')+'</button><button class="btn ghost" type="button" data-act="onboardClose">Cancel</button></div></form>';
+}
+
+async function onboardSubmit(form){
+  const f = Object.fromEntries(new FormData(form).entries());
+  f.redirect_to = location.origin + location.pathname;
+  S.onboardBusy = true; S.onboardErr = ''; render();
+  const { data, error } = await sb.functions.invoke('invite-member', { body: f });
+  S.onboardBusy = false;
+  let msg = data?.error;
+  if (error){
+    try { msg = (await error.context.json()).error; } catch { msg = null; }
+    if (!msg) msg = /fetch|not found|404/i.test(String(error.message)) || error.name === 'FunctionsFetchError'
+      ? 'The invite feature isn\u2019t switched on yet. Deploy the invite-member function in Supabase (see the setup guide).'
+      : error.message;
+  }
+  if (msg){ S.onboardErr = msg; render(); return; }
+  S.onboard = false; await loadStaffData(); render();
+  toast(data?.warning || ('Invite sent to ' + f.email));
+}
+
 /* ---------- Admin: team and roles ---------- */
 function vTeam(){
   const roleOpts = sel => ['member','coach','admin'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+r[0].toUpperCase()+r.slice(1)+'</option>').join('');
   return '<div class="top"><div><h1>Team and roles</h1><p>Members see only their own data. Coaches see every member. Admins can also change roles here.</p></div></div>' +
-    '<div class="card mt"><h3>Adding someone</h3><p class="small muted">In Supabase, go to Authentication, then Users, then Invite user, and enter their email. They get an email to sign in, and they appear below as a member. Change their role here if they are a coach.</p></div>' +
+    '<div class="card mt"><h3>Adding someone</h3><p class="small muted">Use <b>Onboard new member</b> on the Members page. To add a coach, onboard them the same way, then change their role to Coach here.</p></div>' +
     '<div class="card mt"><div class="wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead><tbody>' +
     S.people.map(p => '<tr><td>'+esc(p.full_name || '(no name yet)')+'</td><td class="muted">'+esc(p.email)+'</td><td>'+
       (p.id === S.me.id ? '<span class="muted small">Admin (you)</span>' : '<select data-field="role" data-id="'+p.id+'">'+roleOpts(p.role)+'</select>')+'</td></tr>').join('') +
@@ -415,6 +478,8 @@ document.addEventListener('click', async e => {
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
+  else if (a === 'onboardOpen'){ S.onboard = true; S.onboardErr = ''; render(); document.querySelector('#onboardForm input')?.focus(); }
+  else if (a === 'onboardClose'){ S.onboard = false; S.onboardErr = ''; render(); }
   else if (a === 'open' || a === 'sel'){ S.sel = id; S.intent = null; S.view = 'progress'; render(); if (a === 'open') window.scrollTo(0, 0); }
   else if (a === 'done'){ el.disabled = true; await markDone(id); }
   else if (a === 'intent'){ S.intent = v; S.draft = templateDraft(byId(S.sel), v); render(); }
@@ -439,10 +504,14 @@ document.addEventListener('submit', async e => {
     } else { S.loginErr = ''; S.loginSent = true; }
     render();
   }
+  else if (e.target.id === 'onboardForm'){ await onboardSubmit(e.target); }
   else if (e.target.id === 'logForm'){
     const f = new FormData(e.target), num = k => f.get(k) === '' ? null : Number(f.get(k));
     const row = { member_id:S.me.id, entry_date:f.get('date'), kcal_in:num('kcalIn'), kcal_out:num('kcalOut'), protein:num('protein'),
-      weight:num('weight'), body_fat:num('bf'), note:String(f.get('note') || '').trim() };
+      weight:num('weight'), body_fat:num('bf'), note:String(f.get('note') || '').trim(),
+      steps:num('steps'), sleep_rating:num('sleep'), mood_rating:num('mood'),
+      sleep_note: num('sleep') < 6 ? String(f.get('sleepNote') || '').trim() : '',
+      mood_note: num('mood') < 6 ? String(f.get('moodNote') || '').trim() : '' };
     const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
     const { error } = await sb.from('check_ins').upsert(row, { onConflict:'member_id,entry_date' });
     if (error){ btn.disabled = false; toast('Not sent: ' + error.message); return; }
@@ -459,6 +528,11 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'formDate'){ S.formDate = t.value; render(); }
+  else if (t.type === 'radio' && (t.name === 'sleep' || t.name === 'mood')){
+    const wrap = $('#' + t.name + 'NoteWrap'), low = Number(t.value) < 6;
+    wrap.hidden = !low; wrap.querySelector('textarea').required = low;
+    if (low) wrap.querySelector('textarea').focus();
+  }
   else if (t.id === 'markDone'){ S.markDone = t.checked; }
   else if (t.id === 'showArchived'){ S.showArchived = t.checked; render(); }
   else if (t.id === 'notes'){

@@ -192,3 +192,76 @@
   .landing-foot{font-size:12px;color:var(--muted);margin:4px 0 0}
   .landing-card h2,.landing-card p{text-align:center}
   .landing-card label{text-align:center}
+
+  /* ---------- Compact pass: a little smaller and lighter everywhere ---------- */
+  html,body{font-size:14px;line-height:1.4}
+  h1{font-size:22px} h2{font-size:16px} h3{font-size:14px} h4{font-size:13px}
+  .app{grid-template-columns:200px 1fr}
+  aside{padding:16px 12px;gap:16px}
+  .logo svg{width:168px}
+  nav button{padding:7px 10px;font-size:13px;border-radius:7px}
+  main{padding:20px 24px 48px}
+  .top{margin-bottom:14px}
+  .top p{font-size:13px}
+  .tiles{gap:8px;margin-bottom:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+  .tile{padding:9px 12px;border-radius:8px}
+  .tile b{font-size:22px}
+  .tile span{font-size:12px}
+  .card{padding:12px;border-radius:8px}
+  .bar{gap:8px;margin-bottom:10px}
+  input,select,textarea{padding:6px 9px;border-radius:7px}
+  .btn{padding:7px 12px;border-radius:7px;font-size:13px}
+  .btn.sm{padding:4px 9px;font-size:12px}
+  .chip{padding:4px 10px;font-size:12px}
+  th{font-size:12px;padding:6px 8px}
+  td{padding:7px 8px;font-size:13px}
+  .rag{font-size:12px;padding:2px 8px}
+  .st{font-size:12px;padding:2px 8px}
+  .split{grid-template-columns:240px 1fr;gap:12px}
+  .li{padding:8px 10px;border-radius:8px}
+  .metrics{gap:8px;margin:10px 0;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  .metric{padding:8px 10px}
+  .metric b{font-size:16px}
+  .metric span{font-size:11px}
+  .charts{gap:8px;margin:10px 0;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+  .chart{padding:8px 10px}
+  .flag{padding:8px 10px;margin-bottom:6px}
+  .targets input{width:96px}
+  .phone{max-width:380px;border-radius:16px}
+  .phone header{padding:14px 16px}
+  .phone header h2{font-size:17px}
+  .phone form{padding:14px;gap:10px}
+  .two{gap:8px}
+  table.entries{min-width:900px}
+  .mtable table{min-width:1050px}
+  .mtable select{min-width:120px}
+  @media (max-width:900px){ main{padding:14px 12px 40px} }
+
+  /* Sleep and mood rating scales */
+  fieldset.rating{border:0;margin:0;padding:0;display:grid;gap:6px;min-width:0}
+  fieldset.rating legend{padding:0;margin-bottom:6px;font-size:13px;color:var(--text)}
+  fieldset.rating legend .muted{font-size:11px;margin-left:4px}
+  .scale{display:grid;grid-template-columns:repeat(10,1fr);gap:4px}
+  .phone label.pip,.pip{display:block;margin:0;cursor:pointer}
+  .pip input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+  .pip span{display:block;text-align:center;padding:7px 0;border-radius:6px;background:var(--panel2);border:1px solid var(--line);font-size:13px;font-weight:600;color:var(--muted)}
+  .pip:hover span{border-color:var(--brand)}
+  .pip input:checked + span{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+  .pip input:focus-visible + span{outline:2px solid var(--brand);outline-offset:2px}
+  .lownote{margin-top:4px}
+  .lownote[hidden]{display:none}
+  .lownote textarea{border-color:var(--amber)}
+
+  /* Sign-in page keeps its look, just a touch smaller */
+  .landing-logo svg{width:min(260px,78vw)}
+  .landing-card{padding:20px}
+  .landing-card h2{font-size:19px}
+  .landing-card .btn{padding:10px 12px;font-size:15px}
+  .landing-card input{padding:9px 11px}
+  @media (max-width:900px){
+    .app{grid-template-columns:1fr}
+    .split,.split2{grid-template-columns:1fr}
+    .logo svg{width:150px}
+  }
+  .onboard{margin-bottom:12px;border-color:var(--brand)}
+  .onboard .fields2 label{font-size:12px}
