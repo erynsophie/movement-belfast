@@ -211,7 +211,7 @@ function vLogin(){
   const body = S.loginSent
     ? '<h2>Check your email</h2><p class="muted">We have sent you a sign-in link. Open it on this device to continue. It can take a minute to arrive, so check your junk folder too.</p><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
     : '<h2>Sign in</h2><p class="muted small">Enter the email address the gym has on file. We will email you a one-tap sign-in link, so there is no password to remember.</p>' +
-      '<form id="loginForm" class="login"><label>Email<input type="email" name="email" autocomplete="email" required></label>' +
+      '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" required></label>' +
       (S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '') + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
   return '<div class="login"><h1>'+esc(GYM_SHORT_NAME)+' check-ins</h1><div class="card">'+body+'</div></div>';
 }
