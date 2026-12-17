@@ -474,7 +474,7 @@ async function markDone(id, message){
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
-  if (a === 'go'){ S.view = v; render(); }
+  if (a === 'go'){ S.view = v; S.onboard = false; S.onboardErr = ''; render(); }
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
