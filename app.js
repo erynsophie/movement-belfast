@@ -560,7 +560,7 @@ document.addEventListener('submit', async e => {
     const { error } = await sb.auth.signInWithOtp({ email, options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
     if (error){
       S.loginErr = /signups not allowed|not found|otp_disabled/i.test(error.message)
-        ? 'That email is not set up yet. Ask the gym to add you.' : 'Could not send the link: ' + error.message;
+        ? 'We couldn\u2019t send a link to that email. If you\u2019ve just been invited, open the invite email from Movement and tap the button in it first. Otherwise, check the spelling or ask your coach to check the email they have for you.' : 'Could not send the link: ' + error.message;
     } else { S.loginErr = ''; S.loginSent = true; S.loginEmail = email; }
     render();
   }
