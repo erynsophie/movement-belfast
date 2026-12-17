@@ -43,6 +43,12 @@ create table if not exists public.check_ins (
   updated_at  timestamptz not null default now(),
   unique (member_id, entry_date)
 );
+-- Sleep, mood and steps (added in update 2)
+alter table public.check_ins add column if not exists sleep_rating smallint check (sleep_rating between 1 and 10);
+alter table public.check_ins add column if not exists mood_rating  smallint check (mood_rating between 1 and 10);
+alter table public.check_ins add column if not exists steps        int      check (steps >= 0);
+alter table public.check_ins add column if not exists sleep_note   text not null default '';
+alter table public.check_ins add column if not exists mood_note    text not null default '';
 create index if not exists check_ins_date_idx on public.check_ins (entry_date);
 
 -- ---------- Private coach notes (members never see these) ----------

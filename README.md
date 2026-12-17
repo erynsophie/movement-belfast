@@ -72,6 +72,16 @@ In **Authentication**:
 
 ---
 
+## Switching on "Onboard new member"
+
+The **Onboard new member** button on the Members page uses a small secure function that runs in Supabase. You set it up once:
+
+1. Open `supabase/functions/invite-member/index.ts` on GitHub and click **Copy raw file**.
+2. In Supabase, open **Edge Functions**, then **Deploy a new function**, then **Via Editor**.
+3. Name it exactly `invite-member`, delete the sample code, paste, and click **Deploy function**.
+
+Coaches and admins can then add members from the portal. Members can't use it.
+
 ## Before you invite lots of members
 
 - **Sign-in emails:** Supabase's built-in email sender is only for testing. It sends just a few emails an hour, so set up your own sender before going live. Create a free account with an email service such as Resend or Brevo, then enter its details in Supabase under **Project Settings**, **Authentication**, **SMTP Settings**. You can also change the wording of the emails under **Authentication**, **Emails**.
