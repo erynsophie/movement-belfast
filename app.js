@@ -15,12 +15,17 @@ function daysBetween(a, b){ return Math.round((parseISO(b) - parseISO(a)) / DAY)
 function addDays(s, n){ const d = parseISO(s); d.setDate(d.getDate() + n); return fmtISO(d); }
 
 function checkStatus(c, today){
-  const since = daysBetween(c.lastCheckIn, today);
+  if (c.pausedUntil && c.pausedUntil >= today)
+    return { key:'paused', label:'Paused until ' + fmtShort(c.pausedUntil), diff:-999, since:0, rank:3 };
+  // After a break, the clock restarts from the day the break ended.
+  const from = (c.pausedUntil && c.pausedUntil > c.lastCheckIn) ? c.pausedUntil : c.lastCheckIn;
+  const since = daysBetween(from, today);
   const diff = since - CAD[c.rag];
   if (diff > 0) return { key:'overdue', label:'Overdue by ' + diff + (diff===1?' day':' days'), diff, since, rank:0 };
   if (diff === 0) return { key:'due', label:'Due today', diff, since, rank:1 };
   return { key:'ok', label:'On track, due in ' + (-diff) + (diff===-1?' day':' days'), diff, since, rank:2 };
 }
+const fmtShort = s => parseISO(s).toLocaleDateString('en-GB', { day:'numeric', month:'short' });
 
 function regressionPerWeek(pts){
   const n = pts.length; if (n < 5) return null;
@@ -50,7 +55,10 @@ function evaluate(c, logs, today){
   stats.slope = slope;
   stats.slopePct = (slope == null || !last.weight) ? null : slope / last.weight * 100;
 
-  if (gap > 5) flags.push({ sev:'high', title:'No data for ' + gap + ' days', detail:'Last entry was ' + fmtDate(last.date) + '. Worth a personal message before they drift.' });
+  const onBreak = c.pausedUntil && c.pausedUntil >= last.date;
+  if (onBreak && c.pausedUntil >= today) flags.push({ sev:'good', title:'On a break until ' + fmtDate(c.pausedUntil), detail:'Check-in reminders and missing-data flags are paused.' });
+  else if (onBreak) { /* gap is explained by the break */ }
+  else if (gap > 5) flags.push({ sev:'high', title:'No data for ' + gap + ' days', detail:'Last entry was ' + fmtDate(last.date) + '. Worth a personal message before they drift.' });
   else if (gap > 3) flags.push({ sev:'med', title:'No data for ' + gap + ' days', detail:'Entries have dropped off recently.' });
 
   if (l7.length >= 3 && stats.kcal != null && stats.prot != null){
@@ -81,7 +89,7 @@ function evaluate(c, logs, today){
       detail: 'Lowest this week ' + worst + '/10, latest on ' + fmtDate(latest.date) + '.' + said });
   });
   if (l7.length >= 6) flags.push({ sev:'good', title:'Consistent logging', detail:'Entries on ' + l7.length + ' of the last 7 days. Worth recognising.' });
-  if (!flags.some(f => f.sev === 'high' || f.sev === 'med')) flags.unshift({ sev:'good', title:'On track', detail:'Intake, protein and weight trend are all within range of their targets.' });
+  if (!flags.some(f => f.sev === 'high' || f.sev === 'med') && !(c.pausedUntil && c.pausedUntil >= today)) flags.unshift({ sev:'good', title:'On track', detail:'Intake, protein and weight trend are all within range of their targets.' });
   return { flags, stats };
 }
 
@@ -116,10 +124,11 @@ const statusChip = st => '<span class="st ' + st.key + '">' + esc(st.label) + '<
 const sevTag = { high:'High', med:'Review', good:'Good' };
 
 const staffName = id => S.staff.find(s => s.id === id)?.name || 'Unassigned';
+const coachLabel = name => 'Coach ' + first(name);
 function toClient(p){
   return { id:p.id, name:p.full_name || p.email || 'New member', email:p.email || '', phone:p.phone || '', role:p.role,
     rag:p.rag, coachId:p.coach_id, coach:staffName(p.coach_id), goal:p.goal, kcalT:p.kcal_target, protT:p.protein_target,
-    start:p.start_date, lastCheckIn:p.last_coach_contact, active:p.active };
+    start:p.start_date, lastCheckIn:p.last_coach_contact, active:p.active, pausedUntil:p.paused_until || null };
 }
 const n = v => v == null ? null : Number(v);
 const toLog = r => ({ date:r.entry_date, kcalIn:n(r.kcal_in), kcalOut:n(r.kcal_out), protein:n(r.protein), weight:n(r.weight), bf:n(r.body_fat), note:r.note || '',
@@ -192,8 +201,8 @@ function stopLive(){ if (S.channel){ sb.removeChannel(S.channel); S.channel = nu
    ===================================================================== */
 function navItems(){
   if (!isStaff()) return [['today','My check-in'],['mine','My progress']];
-  const items = [['checkins','Check-ins'],['progress','Progress'],['members','Members']];
-  if (isAdmin()) items.push(['team','Team']);
+  const items = [['checkins','Check-ins'],['progress','Progress'],['members','Members Database']];
+  if (isAdmin()) items.push(['team','Team Settings']);
   return items;
 }
 function render(){
@@ -291,8 +300,8 @@ function chartsHtml(L, c, T){
 function entriesTable(L){
   const rt = v => v == null ? '' : '<span class="'+(v < 6 ? 'bad' : '')+'">'+v+'/10</span>';
   const notes = l => [l.sleepNote && 'Sleep: ' + l.sleepNote, l.moodNote && 'Mood: ' + l.moodNote, l.note].filter(Boolean).map(esc).join('<br>');
-  const rows = [...L].reverse().slice(0, 14).map(l => '<tr><td>'+fmtDate(l.date)+'</td><td>'+(l.kcalIn??'')+'</td><td>'+(l.kcalOut??'')+'</td><td>'+(l.protein!=null?l.protein+'g':'')+'</td><td>'+(l.weight!=null?l.weight+' kg':'')+'</td><td>'+(l.bf!=null?l.bf+'%':'')+'</td><td>'+(l.steps!=null?l.steps.toLocaleString('en-GB'):'')+'</td><td>'+rt(l.sleep)+'</td><td>'+rt(l.mood)+'</td><td class="muted small">'+notes(l)+'</td></tr>').join('');
-  return '<details class="card mt" open><summary>Recent entries</summary><div class="wrap"><table class="entries"><thead><tr><th>Date</th><th>Calories in</th><th>Burned</th><th>Protein</th><th>Weight</th><th>Body fat</th><th>Steps</th><th>Sleep</th><th>Mood</th><th>Notes</th></tr></thead><tbody>' +
+  const rows = [...L].reverse().slice(0, 14).map(l => '<tr><td data-label="Date" class="who"><b>'+fmtDate(l.date)+'</b></td><td data-label="Calories in">'+(l.kcalIn??'')+'</td><td data-label="Burned">'+(l.kcalOut??'')+'</td><td data-label="Protein">'+(l.protein!=null?l.protein+'g':'')+'</td><td data-label="Weight">'+(l.weight!=null?l.weight+' kg':'')+'</td><td data-label="Body fat">'+(l.bf!=null?l.bf+'%':'')+'</td><td data-label="Steps">'+(l.steps!=null?l.steps.toLocaleString('en-GB'):'')+'</td><td data-label="Sleep">'+rt(l.sleep)+'</td><td data-label="Mood">'+rt(l.mood)+'</td><td data-label="Notes" class="muted small notes">'+notes(l)+'</td></tr>').join('');
+  return '<details class="card mt" open><summary>Recent entries</summary><div class="wrap"><table class="entries resp"><thead><tr><th>Date</th><th>Calories in</th><th>Burned</th><th>Protein</th><th>Weight</th><th>Body fat</th><th>Steps</th><th>Sleep</th><th>Mood</th><th>Notes</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="10" class="empty">No entries yet.</td></tr>') + '</tbody></table></div></details>';
 }
 
@@ -323,20 +332,21 @@ function vCheckins(){
   const all = S.members.map(c => ({ c, st:checkStatus(c, T), ev:evalFor(c) }));
   const cnt = k => all.filter(x => x.st.key === k).length;
   const highs = all.filter(x => x.ev.flags.some(f => f.sev === 'high')).length;
-  const filters = [['all','Everyone'],['mine','My members']].concat(S.staff.map(s => [s.id, s.name]));
+  const filters = [['all','Everyone'],['mine','My members']].concat(S.staff.map(s => [s.id, coachLabel(s.name)]));
   const list = all.filter(({c}) => S.coachFilter === 'all' || (S.coachFilter === 'mine' ? c.coachId === S.me.id : c.coachId === S.coachFilter))
     .sort((a,b) => a.st.rank - b.st.rank || b.st.diff - a.st.diff);
+  const paused = cnt('paused');
   return '<div class="top"><div><h1>Check-in tracker</h1><p>Red members need a check-in every day, Amber every week, Green every two weeks.</p></div></div>' +
-    '<div class="tiles"><div class="tile red"><b>'+cnt('overdue')+'</b><span>Overdue</span></div><div class="tile amber"><b>'+cnt('due')+'</b><span>Due today</span></div><div class="tile green"><b>'+cnt('ok')+'</b><span>On track</span></div><div class="tile red"><b>'+highs+'</b><span>Members with a high priority flag</span></div></div>' +
+    '<div class="tiles"><div class="tile red"><b>'+cnt('overdue')+'</b><span>Overdue</span></div><div class="tile amber"><b>'+cnt('due')+'</b><span>Due today</span></div><div class="tile green"><b>'+cnt('ok')+'</b><span>On track</span></div><div class="tile red"><b>'+highs+'</b><span>High priority flag</span></div>'+(paused?'<div class="tile"><b>'+paused+'</b><span>On a break</span></div>':'')+'</div>' +
     '<div class="card"><div class="bar"><div class="chips">'+filters.map(([k,l]) => '<button class="chip '+(S.coachFilter===k?'on':'')+'" data-act="coachf" data-v="'+esc(k)+'">'+esc(l)+'</button>').join('')+'</div></div>' +
-    '<div class="wrap"><table><thead><tr><th>Status</th><th>Member</th><th>Level</th><th>Coach</th><th>Last coach check-in</th><th>Latest data</th><th></th></tr></thead><tbody>' +
+    '<table class="resp tracker"><thead><tr><th>Status</th><th>Member</th><th>Level</th><th>Coach</th><th>Last check-in</th><th>Latest data</th><th></th></tr></thead><tbody>' +
     (list.map(({c,st,ev}) => {
       const h = ev.flags.filter(f=>f.sev==='high').length, m = ev.flags.filter(f=>f.sev==='med').length;
-      return '<tr><td>'+statusChip(st)+'</td><td><b>'+esc(c.name)+'</b></td><td>'+ragChip(c.rag)+'</td><td>'+esc(c.coach)+'</td><td class="muted">'+fmtDate(c.lastCheckIn)+'</td>' +
-        '<td><span class="flagct">'+(h?'<span class="dot h">'+h+' high</span>':'')+(m?'<span class="dot m">'+m+' to review</span>':'')+(!h&&!m?'<span class="muted small">No concerns</span>':'')+'</span></td>' +
-        '<td style="white-space:nowrap"><button class="btn ghost sm" data-act="open" data-id="'+c.id+'">View and message</button> <button class="btn sm" data-act="done" data-id="'+c.id+'">Mark done</button></td></tr>';
-    }).join('') || '<tr><td colspan="7" class="empty">'+(S.members.length ? 'No members for this coach.' : 'No members yet. Invite them from Supabase, then set them up in Members.')+'</td></tr>') +
-    '</tbody></table></div></div>';
+      return '<tr><td data-label="Status">'+statusChip(st)+'</td><td data-label="Member" class="who"><b>'+esc(c.name)+'</b></td><td data-label="Level">'+ragChip(c.rag)+'</td><td data-label="Coach">'+esc(c.coachId ? coachLabel(c.coach) : 'Unassigned')+'</td><td data-label="Last check-in" class="muted">'+fmtDate(c.lastCheckIn)+'</td>' +
+        '<td data-label="Latest data"><span class="flagct">'+(h?'<span class="dot h">'+h+' high</span>':'')+(m?'<span class="dot m">'+m+' to review</span>':'')+(!h&&!m?'<span class="muted small">No concerns</span>':'')+'</span></td>' +
+        '<td class="acts"><button class="btn ghost sm" data-act="open" data-id="'+c.id+'">View</button> '+(st.key==='paused'?'':'<button class="btn sm" data-act="done" data-id="'+c.id+'">Mark done</button>')+'</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="empty">'+(S.members.length ? 'No members for this coach.' : 'No members yet. Use Onboard new member in the Members Database.')+'</td></tr>') +
+    '</tbody></table></div>';
 }
 
 /* ---------- Staff: progress, notes and messages for one member ---------- */
@@ -350,6 +360,12 @@ function templateDraft(c, intent){
   return hi + 'Just checking in. How has the week been going with food and training? Send me a quick update when you get a minute and we\u2019ll make sure you\u2019re on track.';
 }
 
+function pauseHtml(c, T){
+  if (c.pausedUntil && c.pausedUntil >= T)
+    return '<div class="pausebar on"><span>\u23F8 Check-ins paused until <b>'+fmtDate(c.pausedUntil)+'</b>. Reminders and missing-data flags are off until then.</span><button class="btn ghost sm" data-act="resume" data-id="'+c.id+'">Resume now</button></div>';
+  return '<details class="pausebar"><summary>Away or on holiday? Pause check-ins</summary><div class="bar mt"><label class="small muted">Back on<input type="date" id="pauseDate" min="'+addDays(T,1)+'" value="'+addDays(T,7)+'"></label><button class="btn sm" data-act="pause" data-id="'+c.id+'">Pause until then</button></div></details>';
+}
+
 function vProgress(){
   const c = S.members.find(m => m.id === S.sel);
   if (!c) return '<div class="top"><div><h1>Progress</h1><p>No members yet.</p></div></div>';
@@ -359,11 +375,13 @@ function vProgress(){
   const st = checkStatus(c, T), wa = normalisePhone(c.phone);
   if (!S.intent){ S.intent = defaultIntent(c); S.draft = templateDraft(c, S.intent); }
   const list = S.members.map(x => { const f = evalFor(x).flags, h = f.filter(a=>a.sev==='high').length, m = f.filter(a=>a.sev==='med').length;
-    return '<button class="li '+(x.id===c.id?'on':'')+'" data-act="sel" data-id="'+x.id+'"><span><b>'+esc(x.name)+'</b><br><span class="muted small">'+esc(x.coach)+'</span></span><span class="flagct">'+(h?'<span class="dot h">'+h+'</span>':'')+(m?'<span class="dot m">'+m+'</span>':'')+'</span></button>'; }).join('');
+    return '<button class="li '+(x.id===c.id?'on':'')+'" data-act="sel" data-id="'+x.id+'"><span><b>'+esc(x.name)+'</b><br><span class="muted small">'+(x.coachId ? esc(coachLabel(x.coach)) : 'No coach')+(checkStatus(x, T).key==='paused' ? ' \u00B7 on a break' : '')+'</span></span><span class="flagct">'+(h?'<span class="dot h">'+h+'</span>':'')+(m?'<span class="dot m">'+m+'</span>':'')+'</span></button>'; }).join('');
   const intents = [['checkin','Check-in nudge'],['praise','Well done'],['concern','Concern follow-up']];
   return '<div class="top"><div><h1>Member progress</h1><p>What members submit lands here as soon as they press send. Flags update automatically.</p></div></div>' +
   '<div class="split"><div class="list" aria-label="Members">'+list+'</div><div class="card">' +
-  '<div class="bar"><div class="grow"><h2>'+esc(c.name)+'</h2><span class="muted small">Goal: '+GOALNAME[c.goal].toLowerCase()+', coach '+esc(c.coach)+'</span></div>'+ragChip(c.rag)+statusChip(st)+'</div>' +
+  '<label class="picker">Member<select id="memberPick">'+S.members.map(x => '<option value="'+x.id+'"'+(x.id===c.id?' selected':'')+'>'+esc(x.name)+'</option>').join('')+'</select></label>' +
+  '<div class="bar"><div class="grow"><h2>'+esc(c.name)+'</h2><span class="muted small">Goal: '+GOALNAME[c.goal].toLowerCase()+', '+(c.coachId ? esc(coachLabel(c.coach)) : 'no coach yet')+'</span></div>'+ragChip(c.rag)+statusChip(st)+'</div>' +
+  pauseHtml(c, T) +
   '<div class="targets"><label>Calorie target<input type="number" min="1" data-field="kcal_target" data-id="'+c.id+'" value="'+c.kcalT+'"></label><label>Protein target (g)<input type="number" min="1" data-field="protein_target" data-id="'+c.id+'" value="'+c.protT+'"></label>' +
   '<label>Goal<select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>' +
   metricsHtml(stats) + chartsHtml(L, c, T) +
@@ -374,7 +392,7 @@ function vProgress(){
   '<textarea id="draft" rows="5">'+esc(S.draft)+'</textarea>' +
   '<div class="bar" style="margin-top:10px"><button class="btn wa" data-act="wa" '+(wa?'':'disabled')+'>Open in WhatsApp</button><button class="btn ghost" data-act="copy">Copy</button>' +
   '<label class="small muted"><input type="checkbox" id="markDone" '+(S.markDone?'checked':'')+'> Mark check-in done when I open WhatsApp</label></div>' +
-  '<p class="muted small">'+(wa ? 'Opens WhatsApp with the message filled in for +'+esc(wa)+'. You press send.' : 'Add a phone number for this member in Members first.')+'</p></div>' +
+  '<p class="muted small">'+(wa ? 'Opens WhatsApp with the message filled in for +'+esc(wa)+'. You press send.' : 'Add a phone number for this member in the Members Database first.')+'</p></div>' +
   entriesTable(L) + '</div></div>';
 }
 
@@ -383,21 +401,31 @@ function vMembers(){
   const q = S.search.toLowerCase();
   const rows = S.people.filter(p => p.role === 'member' && (S.showArchived || p.active))
     .map(toClient).filter(c => !q || (c.name+' '+c.email+' '+c.phone+' '+c.coach).toLowerCase().includes(q));
-  const coachOpts = sel => '<option value="">Unassigned</option>' + S.staff.map(s => '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+esc(s.name)+'</option>').join('');
+  const coachOpts = sel => '<option value="">Unassigned</option>' + S.staff.map(s => '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+esc(coachLabel(s.name))+'</option>').join('');
   const ragOpts = sel => ['R','A','G'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+RAGNAME[r]+'</option>').join('');
-  const f = (c, field, type, val, cls) => '<input type="'+type+'" class="'+(cls||'')+'" data-field="'+field+'" data-id="'+c.id+'" value="'+esc(val)+'"'+(field==='full_name'?' placeholder="Add name"':'')+' aria-label="'+field.replace('_',' ')+' for '+esc(c.name)+'">';
-  return '<div class="top"><div><h1>Members</h1><p>Changes save as soon as you leave a box.</p></div>' +
+  const f = (c, field, label, type, val, extra) => '<label>'+label+'<input type="'+type+'" data-field="'+field+'" data-id="'+c.id+'" value="'+esc(val)+'"'+(extra||'')+'></label>';
+  const T = todayStr();
+  const body = c => '<div class="mbody fields2">' +
+      f(c,'full_name','Full name','text',(c.name===c.email||c.name==='New member')?'':c.name,' placeholder="Add name"') +
+      f(c,'phone','Phone (for WhatsApp)','tel',c.phone) +
+      '<label>Accountability<select data-field="rag" data-id="'+c.id+'">'+ragOpts(c.rag)+'</select></label>' +
+      '<label>Coach<select data-field="coach_id" data-id="'+c.id+'">'+coachOpts(c.coachId)+'</select></label>' +
+      '<label>Goal<select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label>' +
+      f(c,'kcal_target','Calorie target','number',c.kcalT,' min="1"') + f(c,'protein_target','Protein target (g)','number',c.protT,' min="1"') +
+      f(c,'start_date','Start date','date',c.start) +
+      '<label class="check"><input type="checkbox" data-field="active" data-id="'+c.id+'" '+(c.active?'checked':'')+'> Active member (untick to archive)</label>' +
+    '</div>';
+  return '<div class="top"><div><h1>Members Database</h1><p>Tap a member to see and edit their details. Changes save as soon as you leave a box.</p></div>' +
     (S.onboard ? '' : '<button class="btn" data-act="onboardOpen">Onboard new member</button>') + '</div>' +
     (S.onboard ? onboardHtml(coachOpts, ragOpts) : '') +
-    '<div class="card"><div class="bar"><input type="search" id="search" placeholder="Search name, email, phone or coach" value="'+esc(S.search)+'" aria-label="Search members">' +
+    '<div class="card"><div class="bar"><input type="search" id="search" class="grow" placeholder="Search name, email, phone or coach" value="'+esc(S.search)+'" aria-label="Search members">' +
     '<label class="small muted"><input type="checkbox" id="showArchived" '+(S.showArchived?'checked':'')+'> Show archived</label></div>' +
-    '<div class="wrap mtable"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Accountability</th><th>Coach</th><th>Goal</th><th>kcal</th><th>Protein</th><th>Start date</th><th>Active</th></tr></thead><tbody>' +
-    (rows.map(c => '<tr class="'+(c.active?'':'archived')+'"><td>'+f(c,'full_name','text',(c.name===c.email||c.name==='New member')?'':c.name,'name')+'</td><td class="muted small">'+esc(c.email)+'</td><td>'+f(c,'phone','tel',c.phone,'tel')+'</td>' +
-      '<td><select data-field="rag" data-id="'+c.id+'">'+ragOpts(c.rag)+'</select></td><td><select data-field="coach_id" data-id="'+c.id+'">'+coachOpts(c.coachId)+'</select></td>' +
-      '<td><select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></td>' +
-      '<td>'+f(c,'kcal_target','number',c.kcalT)+'</td><td>'+f(c,'protein_target','number',c.protT)+'</td><td>'+f(c,'start_date','date',c.start)+'</td>' +
-      '<td><input type="checkbox" data-field="active" data-id="'+c.id+'" '+(c.active?'checked':'')+' aria-label="Active"></td></tr>').join('')
-     || '<tr><td colspan="10" class="empty">No members match.</td></tr>') + '</tbody></table></div></div>';
+    '<div class="mlist">' + (rows.map(c => { const open = S.openMember === c.id, st = checkStatus(c, T);
+      return '<div class="mrow'+(open?' open':'')+(c.active?'':' archived')+'"><button class="mhead" data-act="mtoggle" data-id="'+c.id+'" aria-expanded="'+open+'">' +
+        '<span class="mname"><b>'+esc(c.name===c.email?'(no name yet)':c.name)+'</b><span class="muted small">'+esc(c.email)+(c.phone?' \u00B7 '+esc(c.phone):'')+'</span></span>' +
+        '<span class="mmeta">'+ragChip(c.rag)+'<span class="small muted">'+(c.coachId?esc(coachLabel(c.coach)):'No coach')+'</span>'+(st.key==='paused'?'<span class="st paused">On a break</span>':'')+(c.active?'':'<span class="st overdue">Archived</span>')+'</span>' +
+        '<span class="chev">'+(open?'Close':'Edit')+'</span></button>' + (open ? body(c) : '') + '</div>'; }).join('')
+     || '<p class="empty">No members match.</p>') + '</div></div>';
 }
 
 function onboardHtml(coachOpts, ragOpts){
@@ -438,12 +466,13 @@ async function onboardSubmit(form){
 /* ---------- Admin: team and roles ---------- */
 function vTeam(){
   const roleOpts = sel => ['member','coach','admin'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+r[0].toUpperCase()+r.slice(1)+'</option>').join('');
-  return '<div class="top"><div><h1>Team and roles</h1><p>Members see only their own data. Coaches see every member. Admins can also change roles here.</p></div></div>' +
-    '<div class="card mt"><h3>Adding someone</h3><p class="small muted">Use <b>Onboard new member</b> on the Members page. To add a coach, onboard them the same way, then change their role to Coach here.</p></div>' +
-    '<div class="card mt"><div class="wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead><tbody>' +
-    S.people.map(p => '<tr><td>'+esc(p.full_name || '(no name yet)')+'</td><td class="muted">'+esc(p.email)+'</td><td>'+
+  const staffFirst = [...S.people].sort((a,b) => (a.role==='member') - (b.role==='member') || (a.full_name||a.email).localeCompare(b.full_name||b.email));
+  return '<div class="top"><div><h1>Team Settings</h1><p>Members see only their own data. Coaches see every member. Admins can also change names and roles here.</p></div></div>' +
+    '<div class="card"><h3>Adding someone</h3><p class="small muted">Use <b>Onboard new member</b> in the Members Database. To add a coach, onboard them the same way, then change their role to Coach here.</p></div>' +
+    '<div class="card mt"><table class="resp team"><thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead><tbody>' +
+    staffFirst.map(p => '<tr><td data-label="Name"><input type="text" data-field="full_name" data-id="'+p.id+'" value="'+esc(p.full_name||'')+'" placeholder="Add name" aria-label="Name for '+esc(p.email)+'"></td><td data-label="Email" class="muted small">'+esc(p.email)+'</td><td data-label="Role">'+
       (p.id === S.me.id ? '<span class="muted small">Admin (you)</span>' : '<select data-field="role" data-id="'+p.id+'">'+roleOpts(p.role)+'</select>')+'</td></tr>').join('') +
-    '</tbody></table></div></div>';
+    '</tbody></table></div>';
 }
 
 /* =====================================================================
@@ -478,6 +507,9 @@ document.addEventListener('click', async e => {
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
+  else if (a === 'mtoggle'){ S.openMember = S.openMember === id ? null : id; render(); }
+  else if (a === 'pause'){ const d = $('#pauseDate').value; if (!d || d <= todayStr()){ toast('Pick a date after today'); return; } await saveProfile(id, 'paused_until', d); }
+  else if (a === 'resume'){ await saveProfile(id, 'paused_until', null); }
   else if (a === 'onboardOpen'){ S.onboard = true; S.onboardErr = ''; render(); document.querySelector('#onboardForm input')?.focus(); }
   else if (a === 'onboardClose'){ S.onboard = false; S.onboardErr = ''; render(); }
   else if (a === 'open' || a === 'sel'){ S.sel = id; S.intent = null; S.view = 'progress'; render(); if (a === 'open') window.scrollTo(0, 0); }
@@ -534,6 +566,7 @@ document.addEventListener('change', async e => {
     if (low) wrap.querySelector('textarea').focus();
   }
   else if (t.id === 'markDone'){ S.markDone = t.checked; }
+  else if (t.id === 'memberPick'){ S.sel = t.value; S.intent = null; render(); }
   else if (t.id === 'showArchived'){ S.showArchived = t.checked; render(); }
   else if (t.id === 'notes'){
     const id = t.dataset.id, notes = t.value;

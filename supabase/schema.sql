@@ -27,6 +27,7 @@ create table if not exists public.profiles (
   active             boolean not null default true,
   created_at         timestamptz not null default now()
 );
+alter table public.profiles add column if not exists paused_until date;
 
 -- ---------- Daily entries members submit ----------
 create table if not exists public.check_ins (
@@ -112,7 +113,7 @@ begin
     new.coach_id := old.coach_id;  new.goal := old.goal;
     new.kcal_target := old.kcal_target;  new.protein_target := old.protein_target;
     new.start_date := old.start_date;  new.last_coach_contact := old.last_coach_contact;
-    new.active := old.active;
+    new.active := old.active;  new.paused_until := old.paused_until;
   end if;
   return new;
 end $$;
