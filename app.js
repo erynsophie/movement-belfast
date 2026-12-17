@@ -1,0 +1,474 @@
+import { sb } from './db.js';
+import { GYM_SHORT_NAME } from './config.js';
+
+/* =====================================================================
+   Logic carried over from the prototype
+   ===================================================================== */
+const DAY = 86400000;
+const CAD = { R: 1, A: 7, G: 14 };
+const RAGNAME = { R: 'Red, daily', A: 'Amber, weekly', G: 'Green, fortnightly' };
+const GOALNAME = { lose: 'Fat loss', gain: 'Muscle gain', maintain: 'Maintenance' };
+function fmtISO(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function parseISO(s){ const [y,m,d] = s.split('-').map(Number); return new Date(y, m-1, d); }
+function todayStr(){ return fmtISO(new Date()); }
+function daysBetween(a, b){ return Math.round((parseISO(b) - parseISO(a)) / DAY); }
+function addDays(s, n){ const d = parseISO(s); d.setDate(d.getDate() + n); return fmtISO(d); }
+
+function checkStatus(c, today){
+  const since = daysBetween(c.lastCheckIn, today);
+  const diff = since - CAD[c.rag];
+  if (diff > 0) return { key:'overdue', label:'Overdue by ' + diff + (diff===1?' day':' days'), diff, since, rank:0 };
+  if (diff === 0) return { key:'due', label:'Due today', diff, since, rank:1 };
+  return { key:'ok', label:'On track, due in ' + (-diff) + (diff===-1?' day':' days'), diff, since, rank:2 };
+}
+
+function regressionPerWeek(pts){
+  const n = pts.length; if (n < 5) return null;
+  const mx = pts.reduce((a,p)=>a+p[0],0)/n, my = pts.reduce((a,p)=>a+p[1],0)/n;
+  let num = 0, den = 0; pts.forEach(p => { num += (p[0]-mx)*(p[1]-my); den += (p[0]-mx)**2; });
+  return den === 0 ? null : (num/den) * 7;
+}
+const avg = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
+
+function evaluate(c, logs, today){
+  const flags = [];
+  const sorted = [...logs].sort((a,b)=>a.date<b.date?-1:1);
+  if (!sorted.length) return { flags:[{sev:'med', title:'No data submitted yet', detail:'This member has not filled in a check-in yet. A nudge is the first step.'}], stats:{} };
+  const last = sorted[sorted.length-1];
+  const gap = daysBetween(last.date, today);
+  const l7 = sorted.filter(l => daysBetween(l.date, today) <= 6);
+  const l14 = sorted.filter(l => daysBetween(l.date, today) <= 13);
+  const num = (arr, k) => arr.map(l => l[k]).filter(v => v != null);
+  const stats = {
+    weight: last.weight, bf: [...sorted].reverse().find(l => l.bf != null)?.bf ?? null,
+    kcal: avg(num(l7,'kcalIn')), prot: avg(num(l7,'protein')), burn: avg(num(l7,'kcalOut')),
+    logged7: l7.length, gap
+  };
+  const wpts = l14.filter(l => l.weight != null).map(l => [14 - daysBetween(l.date, today), l.weight]);
+  const slope = regressionPerWeek(wpts);
+  stats.slope = slope;
+  stats.slopePct = (slope == null || !last.weight) ? null : slope / last.weight * 100;
+
+  if (gap > 5) flags.push({ sev:'high', title:'No data for ' + gap + ' days', detail:'Last entry was ' + fmtDate(last.date) + '. Worth a personal message before they drift.' });
+  else if (gap > 3) flags.push({ sev:'med', title:'No data for ' + gap + ' days', detail:'Entries have dropped off recently.' });
+
+  if (l7.length >= 3 && stats.kcal != null && stats.prot != null){
+    const kr = stats.kcal / c.kcalT, pr = stats.prot / c.protT;
+    if (kr < .75) flags.push({ sev:'high', title:'Intake well below target', detail:'Averaging ' + Math.round(stats.kcal) + ' kcal against a target of ' + c.kcalT + ' over the last ' + l7.length + ' entries. Check this is intentional and sustainable.' });
+    else if (kr < .88) flags.push({ sev:'med', title:'Intake under target', detail:'Averaging ' + Math.round(stats.kcal) + ' kcal against ' + c.kcalT + '.' });
+    else if (kr > 1.15 && c.goal === 'lose') flags.push({ sev:'med', title:'Intake above target', detail:'Averaging ' + Math.round(stats.kcal) + ' kcal against ' + c.kcalT + ' with a fat loss goal.' });
+    if (pr < .8) flags.push({ sev:'med', title:'Protein short of target', detail:'Averaging ' + Math.round(stats.prot) + 'g against ' + c.protT + 'g. Quick win: add a protein source at breakfast.' });
+    if (stats.burn != null){
+      const def = stats.burn - stats.kcal;
+      if (def > 1000) flags.push({ sev:'high', title:'Large daily calorie deficit', detail:'Burning about ' + Math.round(def) + ' kcal more than they eat each day. Risk of under-fuelling.' });
+    }
+  }
+  if (stats.slopePct != null){
+    const w = Math.abs(slope).toFixed(1);
+    if (stats.slopePct < -1) flags.push({ sev:'high', title:'Weight falling quickly', detail:'Trend is about -' + w + 'kg per week, which is faster than a sustainable rate.' });
+    else if (c.goal === 'lose' && stats.slopePct > 0.1) flags.push({ sev:'med', title:'Weight trending up on a fat loss goal', detail:'Trend is about +' + w + 'kg per week over the last two weeks.' });
+    else if (c.goal === 'gain' && stats.slopePct < -0.05) flags.push({ sev:'med', title:'Not gaining as planned', detail:'Weight trend is flat or slipping against a muscle gain goal.' });
+    else if (c.goal === 'maintain' && Math.abs(stats.slopePct) > 0.7) flags.push({ sev:'med', title:'Weight drifting from maintenance', detail:'Trend is about ' + (slope>0?'+':'-') + w + 'kg per week.' });
+  }
+  if (l7.length >= 6) flags.push({ sev:'good', title:'Consistent logging', detail:'Entries on ' + l7.length + ' of the last 7 days. Worth recognising.' });
+  if (!flags.some(f => f.sev === 'high' || f.sev === 'med')) flags.unshift({ sev:'good', title:'On track', detail:'Intake, protein and weight trend are all within range of their targets.' });
+  return { flags, stats };
+}
+
+function normalisePhone(p){
+  let d = (p || '').replace(/[^\d+]/g, '');
+  if (d.startsWith('+')) return d.slice(1);
+  if (d.startsWith('00')) return d.slice(2);
+  if (d.startsWith('0')) return '44' + d.slice(1);
+  return d;
+}
+
+/* =====================================================================
+   State and helpers
+   ===================================================================== */
+const S = {
+  session:null, me:null, view:null,
+  people:[], staff:[], members:[], logs:{}, notes:{},
+  sel:null, coachFilter:'all', search:'', showArchived:false,
+  intent:null, draft:'', markDone:true, formDate:null,
+  loginSent:false, loginErr:'', channel:null, pending:false
+};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const first = n => (n || '').trim().split(/\s+/)[0] || 'there';
+const fmtDate = s => s ? parseISO(s).toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric' }) : '';
+const fmt1 = v => (Math.round(v*10)/10).toFixed(1);
+const isStaff = () => !!S.me && (S.me.role === 'coach' || S.me.role === 'admin');
+const isAdmin = () => !!S.me && S.me.role === 'admin';
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(()=>t.classList.remove('show'), 2600); }
+const ragChip = r => '<span class="rag ' + r + '"><i></i>' + r + '</span>';
+const statusChip = st => '<span class="st ' + st.key + '">' + esc(st.label) + '</span>';
+const sevTag = { high:'High', med:'Review', good:'Good' };
+
+const staffName = id => S.staff.find(s => s.id === id)?.name || 'Unassigned';
+function toClient(p){
+  return { id:p.id, name:p.full_name || p.email || 'New member', email:p.email || '', phone:p.phone || '', role:p.role,
+    rag:p.rag, coachId:p.coach_id, coach:staffName(p.coach_id), goal:p.goal, kcalT:p.kcal_target, protT:p.protein_target,
+    start:p.start_date, lastCheckIn:p.last_coach_contact, active:p.active };
+}
+const n = v => v == null ? null : Number(v);
+const toLog = r => ({ date:r.entry_date, kcalIn:n(r.kcal_in), kcalOut:n(r.kcal_out), protein:n(r.protein), weight:n(r.weight), bf:n(r.body_fat), note:r.note || '' });
+const byId = id => S.members.find(c => c.id === id) || S.people.map(toClient).find(c => c.id === id);
+const logsOf = id => S.logs[id] || [];
+const evalFor = c => evaluate(c, logsOf(c.id), todayStr());
+
+/* =====================================================================
+   Sign-in and data loading
+   ===================================================================== */
+sb.auth.onAuthStateChange((event, session) => {
+  const had = !!S.session;
+  S.session = session;
+  if (session && !had) setTimeout(load, 0);           // never await Supabase calls inside this callback
+  if (!session && (had || event === 'INITIAL_SESSION')) { S.me = null; S.view = null; stopLive(); render(); }
+});
+
+async function load(){
+  const { data:me, error } = await sb.from('profiles').select('*').eq('id', S.session.user.id).single();
+  if (error || !me){ renderMessage('Your login works, but your profile could not be loaded. Ask the gym admin to check your account.', error?.message); return; }
+  S.me = me;
+  if (isStaff()){ await loadStaffData(); startLive(); }
+  else await loadMemberData();
+  S.view = S.view || (isStaff() ? 'checkins' : 'today');
+  render();
+}
+
+async function loadMemberData(){
+  const { data, error } = await sb.from('check_ins').select('*').eq('member_id', S.me.id)
+    .gte('entry_date', addDays(todayStr(), -90)).order('entry_date');
+  if (error){ toast('Could not load your entries: ' + error.message); return; }
+  S.logs = { [S.me.id]: data.map(toLog) };
+}
+
+async function loadStaffData(){
+  const [p, c, nt] = await Promise.all([
+    sb.from('profiles').select('*').order('full_name'),
+    sb.from('check_ins').select('*').gte('entry_date', addDays(todayStr(), -60)).order('entry_date'),
+    sb.from('coach_notes').select('*')
+  ]);
+  const err = p.error || c.error || nt.error;
+  if (err){ toast('Could not load data: ' + err.message); return; }
+  S.people = p.data;
+  S.staff = p.data.filter(x => x.role !== 'member').map(x => ({ id:x.id, name:x.full_name || x.email, role:x.role }));
+  S.members = p.data.filter(x => x.role === 'member' && x.active).map(toClient);
+  S.logs = {}; c.data.forEach(r => (S.logs[r.member_id] ||= []).push(toLog(r)));
+  S.notes = {}; nt.data.forEach(r => { S.notes[r.member_id] = r.notes; });
+  if (!S.members.some(m => m.id === S.sel)) S.sel = S.members[0]?.id || null;
+}
+
+// Coaches see new member entries arrive without refreshing.
+function startLive(){
+  if (S.channel) return;
+  S.channel = sb.channel('check-ins')
+    .on('postgres_changes', { event:'*', schema:'public', table:'check_ins' }, () => {
+      clearTimeout(startLive.t);
+      startLive.t = setTimeout(async () => {
+        await loadStaffData();
+        const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+        if (typing) S.pending = true; else render();
+        toast('New check-in data received');
+      }, 800);
+    }).subscribe();
+}
+function stopLive(){ if (S.channel){ sb.removeChannel(S.channel); S.channel = null; } }
+
+/* =====================================================================
+   Rendering
+   ===================================================================== */
+function navItems(){
+  if (!isStaff()) return [['today','My check-in'],['mine','My progress']];
+  const items = [['checkins','Check-ins'],['progress','Progress'],['members','Members']];
+  if (isAdmin()) items.push(['team','Team']);
+  return items;
+}
+function render(){
+  S.pending = false;
+  const signedIn = !!S.me;
+  $('#side').hidden = !signedIn;
+  $('#app').classList.toggle('solo', !signedIn);
+  if (!signedIn){ $('#main').innerHTML = vLogin(); return; }
+  const overdue = isStaff() ? S.members.filter(c => checkStatus(c, todayStr()).key === 'overdue').length : 0;
+  $('#nav').innerHTML = navItems().map(([k,l]) => '<button data-act="go" data-v="'+k+'" class="'+(S.view===k?'on':'')+'">'+l+
+    (k==='checkins' && overdue ? '<span class="badge">'+overdue+'</span>' : '')+'</button>').join('');
+  $('#who').innerHTML = '<div class="who"><b>'+esc(S.me.full_name || S.me.email)+'</b>'+esc({member:'Member',coach:'Coach',admin:'Admin'}[S.me.role])+
+    '</div><p><button class="linkbtn" data-act="signout">Sign out</button></p>';
+  const views = { today:vToday, mine:vMine, checkins:vCheckins, progress:vProgress, members:vMembers, team:vTeam };
+  const v = views[S.view] && navItems().some(i => i[0] === S.view) ? views[S.view] : views[navItems()[0][0]];
+  $('#main').innerHTML = v();
+}
+function renderMessage(msg, detail){
+  $('#side').hidden = true; $('#app').classList.add('solo');
+  $('#main').innerHTML = '<div class="login"><div class="card"><p>'+esc(msg)+'</p>'+(detail?'<p class="muted small">'+esc(detail)+'</p>':'')+
+    '<button class="btn ghost" data-act="signout">Sign out</button></div></div>';
+}
+
+/* ---------- Sign in ---------- */
+function vLogin(){
+  const body = S.loginSent
+    ? '<h2>Check your email</h2><p class="muted">We have sent you a sign-in link. Open it on this device to continue. It can take a minute to arrive, so check your junk folder too.</p><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
+    : '<h2>Sign in</h2><p class="muted small">Enter the email address the gym has on file. We will email you a one-tap sign-in link, so there is no password to remember.</p>' +
+      '<form id="loginForm" class="login"><label>Email<input type="email" name="email" autocomplete="email" required></label>' +
+      (S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '') + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
+  return '<div class="login"><h1>'+esc(GYM_SHORT_NAME)+' check-ins</h1><div class="card">'+body+'</div></div>';
+}
+
+/* ---------- Member: today's check-in ---------- */
+function vToday(){
+  const T = todayStr(); const d = S.formDate || T;
+  const e = logsOf(S.me.id).find(l => l.date === d) || {};
+  const val = v => v == null ? '' : esc(v);
+  const done = logsOf(S.me.id).some(l => l.date === T);
+  return '<div class="top"><div><h1>Hi '+esc(first(S.me.full_name))+'</h1><p>'+(done ? 'Today\u2019s check-in is in. You can update it until midnight.' : 'Log today\u2019s numbers and your coach will see them straight away.')+'</p></div></div>' +
+    '<div class="phone"><header><h2 style="color:var(--on-brand)">Daily check-in</h2><span style="color:var(--on-brand)" class="small">Your targets: '+S.me.kcal_target+' kcal, '+S.me.protein_target+'g protein</span></header>' +
+    '<form id="logForm"><label>Date<input type="date" id="formDate" name="date" value="'+d+'" min="'+addDays(T,-7)+'" max="'+T+'" required></label>' +
+    '<div class="two"><label>Calories tracked<input name="kcalIn" type="number" min="0" inputmode="numeric" value="'+val(e.kcalIn)+'" required></label><label>Calories burned<input name="kcalOut" type="number" min="0" inputmode="numeric" value="'+val(e.kcalOut)+'" required></label></div>' +
+    '<div class="two"><label>Protein (g)<input name="protein" type="number" min="0" inputmode="numeric" value="'+val(e.protein)+'" required></label><label>Weight (kg)<input name="weight" type="number" step="0.1" min="1" inputmode="decimal" value="'+val(e.weight)+'" required></label></div>' +
+    '<label>Body fat % (optional)<input name="bf" type="number" step="0.1" min="0" max="70" inputmode="decimal" value="'+val(e.bf)+'"></label>' +
+    '<label>Anything your coach should know?<textarea name="note" rows="3">'+esc(e.note||'')+'</textarea></label>' +
+    '<button class="btn" type="submit">'+(e.date ? 'Update my check-in' : 'Send to my coach')+'</button></form></div>';
+}
+
+/* ---------- Member: my progress ---------- */
+function vMine(){
+  const c = toClient(S.me); const T = todayStr();
+  const L = [...logsOf(c.id)].sort((a,b)=>a.date<b.date?-1:1);
+  const { stats } = evaluate(c, L, T);
+  return '<div class="top"><div><h1>My progress</h1><p>Goal: '+GOALNAME[c.goal].toLowerCase()+'. Targets: '+c.kcalT+' kcal and '+c.protT+'g protein a day.</p></div></div>' +
+    metricsHtml(stats) + chartsHtml(L, c, T) + entriesTable(L);
+}
+
+function metricsHtml(stats){
+  return '<div class="metrics">' +
+    '<div class="metric"><b>'+(stats.weight!=null?fmt1(stats.weight)+' kg':'No data')+'</b><span>Latest weigh-in'+(stats.slope!=null?', trend '+(stats.slope>0?'+':'')+fmt1(stats.slope)+' kg/week':'')+'</span></div>' +
+    '<div class="metric"><b>'+(stats.bf!=null?fmt1(stats.bf)+'%':'No data')+'</b><span>Latest body fat</span></div>' +
+    '<div class="metric"><b>'+(stats.kcal!=null?Math.round(stats.kcal):'No data')+'</b><span>Avg calories in (7 days)</span></div>' +
+    '<div class="metric"><b>'+(stats.burn!=null?Math.round(stats.burn):'No data')+'</b><span>Avg calories burned</span></div>' +
+    '<div class="metric"><b>'+(stats.prot!=null?Math.round(stats.prot)+'g':'No data')+'</b><span>Avg protein</span></div>' +
+    '<div class="metric"><b>'+(stats.logged7||0)+' / 7</b><span>Days logged this week</span></div></div>';
+}
+function chartsHtml(L, c, T){
+  const pts = k => L.filter(l => l[k] != null).map(l => [20 - daysBetween(l.date, T), l[k]]);
+  return '<div class="charts">' +
+    chart('Weight (kg)', [{name:'Weight',color:'var(--brand)',pts:pts('weight')}], {fmt:fmt1}) +
+    chart('Body fat (%)', [{name:'Body fat',color:'var(--brand2)',pts:pts('bf')}], {fmt:fmt1}) +
+    chart('Calories in and out', [{name:'In',color:'var(--green)',pts:pts('kcalIn')},{name:'Burned',color:'var(--amber)',pts:pts('kcalOut')}], {target:c.kcalT}) +
+    chart('Protein (g)', [{name:'Protein',color:'var(--brand)',pts:pts('protein')}], {target:c.protT}) + '</div>';
+}
+function entriesTable(L){
+  const rows = [...L].reverse().slice(0, 14).map(l => '<tr><td>'+fmtDate(l.date)+'</td><td>'+(l.kcalIn??'')+'</td><td>'+(l.kcalOut??'')+'</td><td>'+(l.protein!=null?l.protein+'g':'')+'</td><td>'+(l.weight!=null?l.weight+' kg':'')+'</td><td>'+(l.bf!=null?l.bf+'%':'')+'</td><td class="muted small">'+esc(l.note)+'</td></tr>').join('');
+  return '<details class="card mt" open><summary>Recent entries</summary><div class="wrap"><table><thead><tr><th>Date</th><th>Calories in</th><th>Burned</th><th>Protein</th><th>Weight</th><th>Body fat</th><th>Note</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="7" class="empty">No entries yet.</td></tr>') + '</tbody></table></div></details>';
+}
+
+function chart(title, series, o = {}){
+  const W = 320, H = 130, pl = 36, pr = 8, pt = 8, pb = 20, fmt = o.fmt || (v => Math.round(v));
+  const cut = series.map(s => ({...s, pts: s.pts.filter(p => p[0] >= 0 && p[0] <= 20)}));
+  const all = cut.flatMap(s => s.pts.map(p => p[1])); if (o.target != null) all.push(o.target);
+  if (!cut.some(s => s.pts.length)) return '<div class="chart"><h4>'+title+'</h4><p class="muted small">No data yet</p></div>';
+  let mn = Math.min(...all), mx = Math.max(...all); if (mn === mx){ mn -= 1; mx += 1; }
+  const pad = (mx - mn) * .12; mn -= pad; mx += pad;
+  const X = d => pl + (d/20) * (W-pl-pr), Y = v => pt + (1 - (v-mn)/(mx-mn)) * (H-pt-pb);
+  let svg = '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(title)+' over the last 21 days">';
+  svg += '<line x1="'+pl+'" y1="'+(H-pb)+'" x2="'+(W-pr)+'" y2="'+(H-pb)+'" style="stroke:var(--line)"/>';
+  svg += '<text x="2" y="'+(pt+8)+'" font-size="10" style="fill:var(--muted)">'+fmt(mx)+'</text><text x="2" y="'+(H-pb)+'" font-size="10" style="fill:var(--muted)">'+fmt(mn)+'</text>';
+  svg += '<text x="'+pl+'" y="'+(H-5)+'" font-size="10" style="fill:var(--muted)">21 days ago</text><text x="'+(W-pr)+'" y="'+(H-5)+'" font-size="10" text-anchor="end" style="fill:var(--muted)">today</text>';
+  if (o.target != null) svg += '<line x1="'+pl+'" y1="'+Y(o.target)+'" x2="'+(W-pr)+'" y2="'+Y(o.target)+'" stroke-dasharray="4 4" style="stroke:var(--muted)"/>';
+  cut.forEach(s => { if (!s.pts.length) return;
+    svg += '<polyline fill="none" stroke-width="2" stroke-linejoin="round" points="'+s.pts.map(p=>X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join(' ')+'" style="stroke:'+s.color+'"/>';
+    const lp = s.pts[s.pts.length-1]; svg += '<circle cx="'+X(lp[0]).toFixed(1)+'" cy="'+Y(lp[1]).toFixed(1)+'" r="3.5" style="fill:'+s.color+'"/>'; });
+  svg += '</svg>';
+  const lg = '<div class="legend">'+cut.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join('')+(o.target!=null?'<span>Dashed line: target</span>':'')+'</div>';
+  return '<div class="chart"><h4>'+title+'</h4>'+lg+svg+'</div>';
+}
+
+/* ---------- Staff: check-in tracker ---------- */
+function vCheckins(){
+  const T = todayStr();
+  const all = S.members.map(c => ({ c, st:checkStatus(c, T), ev:evalFor(c) }));
+  const cnt = k => all.filter(x => x.st.key === k).length;
+  const highs = all.filter(x => x.ev.flags.some(f => f.sev === 'high')).length;
+  const filters = [['all','Everyone'],['mine','My members']].concat(S.staff.map(s => [s.id, s.name]));
+  const list = all.filter(({c}) => S.coachFilter === 'all' || (S.coachFilter === 'mine' ? c.coachId === S.me.id : c.coachId === S.coachFilter))
+    .sort((a,b) => a.st.rank - b.st.rank || b.st.diff - a.st.diff);
+  return '<div class="top"><div><h1>Check-in tracker</h1><p>Red members need a check-in every day, Amber every week, Green every two weeks.</p></div></div>' +
+    '<div class="tiles"><div class="tile red"><b>'+cnt('overdue')+'</b><span>Overdue</span></div><div class="tile amber"><b>'+cnt('due')+'</b><span>Due today</span></div><div class="tile green"><b>'+cnt('ok')+'</b><span>On track</span></div><div class="tile red"><b>'+highs+'</b><span>Members with a high priority flag</span></div></div>' +
+    '<div class="card"><div class="bar"><div class="chips">'+filters.map(([k,l]) => '<button class="chip '+(S.coachFilter===k?'on':'')+'" data-act="coachf" data-v="'+esc(k)+'">'+esc(l)+'</button>').join('')+'</div></div>' +
+    '<div class="wrap"><table><thead><tr><th>Status</th><th>Member</th><th>Level</th><th>Coach</th><th>Last coach check-in</th><th>Latest data</th><th></th></tr></thead><tbody>' +
+    (list.map(({c,st,ev}) => {
+      const h = ev.flags.filter(f=>f.sev==='high').length, m = ev.flags.filter(f=>f.sev==='med').length;
+      return '<tr><td>'+statusChip(st)+'</td><td><b>'+esc(c.name)+'</b></td><td>'+ragChip(c.rag)+'</td><td>'+esc(c.coach)+'</td><td class="muted">'+fmtDate(c.lastCheckIn)+'</td>' +
+        '<td><span class="flagct">'+(h?'<span class="dot h">'+h+' high</span>':'')+(m?'<span class="dot m">'+m+' to review</span>':'')+(!h&&!m?'<span class="muted small">No concerns</span>':'')+'</span></td>' +
+        '<td style="white-space:nowrap"><button class="btn ghost sm" data-act="open" data-id="'+c.id+'">View and message</button> <button class="btn sm" data-act="done" data-id="'+c.id+'">Mark done</button></td></tr>';
+    }).join('') || '<tr><td colspan="7" class="empty">'+(S.members.length ? 'No members for this coach.' : 'No members yet. Invite them from Supabase, then set them up in Members.')+'</td></tr>') +
+    '</tbody></table></div></div>';
+}
+
+/* ---------- Staff: progress, notes and messages for one member ---------- */
+function defaultIntent(c){ const f = evalFor(c).flags, st = checkStatus(c, todayStr());
+  if (f.some(x => x.sev==='high' || x.sev==='med')) return 'concern'; if (st.key !== 'ok') return 'checkin'; return 'praise'; }
+function templateDraft(c, intent){
+  const { flags } = evalFor(c); const top = flags.find(f => f.sev==='high') || flags.find(f => f.sev==='med'); const good = flags.find(f => f.sev==='good');
+  const hi = 'Hi ' + first(c.name) + ', it\u2019s ' + first(S.me.full_name || 'your coach') + ' from ' + GYM_SHORT_NAME + '. ';
+  if (intent==='praise') return hi + 'I\u2019ve been looking at your numbers and I\u2019m really pleased with how consistent you\u2019ve been' + (good ? ' (' + good.title.toLowerCase() + ')' : '') + '. Keep it going, you should be proud of that.';
+  if (intent==='concern') return hi + 'I was looking over your numbers and wanted to chat about ' + (top ? top.title.toLowerCase() : 'how the week has gone') + '. Nothing to worry about, I just want to make sure we\u2019re setting you up properly. Have you got five minutes for a quick call or message this week?';
+  return hi + 'Just checking in. How has the week been going with food and training? Send me a quick update when you get a minute and we\u2019ll make sure you\u2019re on track.';
+}
+
+function vProgress(){
+  const c = S.members.find(m => m.id === S.sel);
+  if (!c) return '<div class="top"><div><h1>Progress</h1><p>No members yet.</p></div></div>';
+  const T = todayStr();
+  const { flags, stats } = evalFor(c);
+  const L = [...logsOf(c.id)].sort((a,b)=>a.date<b.date?-1:1);
+  const st = checkStatus(c, T), wa = normalisePhone(c.phone);
+  if (!S.intent){ S.intent = defaultIntent(c); S.draft = templateDraft(c, S.intent); }
+  const list = S.members.map(x => { const f = evalFor(x).flags, h = f.filter(a=>a.sev==='high').length, m = f.filter(a=>a.sev==='med').length;
+    return '<button class="li '+(x.id===c.id?'on':'')+'" data-act="sel" data-id="'+x.id+'"><span><b>'+esc(x.name)+'</b><br><span class="muted small">'+esc(x.coach)+'</span></span><span class="flagct">'+(h?'<span class="dot h">'+h+'</span>':'')+(m?'<span class="dot m">'+m+'</span>':'')+'</span></button>'; }).join('');
+  const intents = [['checkin','Check-in nudge'],['praise','Well done'],['concern','Concern follow-up']];
+  return '<div class="top"><div><h1>Member progress</h1><p>What members submit lands here as soon as they press send. Flags update automatically.</p></div></div>' +
+  '<div class="split"><div class="list" aria-label="Members">'+list+'</div><div class="card">' +
+  '<div class="bar"><div class="grow"><h2>'+esc(c.name)+'</h2><span class="muted small">Goal: '+GOALNAME[c.goal].toLowerCase()+', coach '+esc(c.coach)+'</span></div>'+ragChip(c.rag)+statusChip(st)+'</div>' +
+  '<div class="targets"><label>Calorie target<input type="number" min="1" data-field="kcal_target" data-id="'+c.id+'" value="'+c.kcalT+'"></label><label>Protein target (g)<input type="number" min="1" data-field="protein_target" data-id="'+c.id+'" value="'+c.protT+'"></label>' +
+  '<label>Goal<select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>' +
+  metricsHtml(stats) + chartsHtml(L, c, T) +
+  '<h3>Flags and feedback</h3><div style="margin-top:8px">' +
+  flags.map(f => '<div class="flag '+f.sev+'"><span class="tag">'+sevTag[f.sev]+'</span><div><b>'+esc(f.title)+'</b><div class="muted small">'+esc(f.detail)+'</div></div></div>').join('') + '</div>' +
+  '<div class="mt"><h4>Coach notes <span class="muted small">(only coaches and admins can see these)</span></h4><textarea rows="3" id="notes" data-id="'+c.id+'" placeholder="Injuries, context, what you agreed with the member...">'+esc(S.notes[c.id]||'')+'</textarea></div>' +
+  '<div class="mt"><h4>Message '+esc(first(c.name))+'</h4><div class="chips" style="margin:6px 0 8px">'+intents.map(([k,l])=>'<button class="chip '+(S.intent===k?'on':'')+'" data-act="intent" data-v="'+k+'">'+l+'</button>').join('')+'</div>' +
+  '<textarea id="draft" rows="5">'+esc(S.draft)+'</textarea>' +
+  '<div class="bar" style="margin-top:10px"><button class="btn wa" data-act="wa" '+(wa?'':'disabled')+'>Open in WhatsApp</button><button class="btn ghost" data-act="copy">Copy</button>' +
+  '<label class="small muted"><input type="checkbox" id="markDone" '+(S.markDone?'checked':'')+'> Mark check-in done when I open WhatsApp</label></div>' +
+  '<p class="muted small">'+(wa ? 'Opens WhatsApp with the message filled in for +'+esc(wa)+'. You press send.' : 'Add a phone number for this member in Members first.')+'</p></div>' +
+  entriesTable(L) + '</div></div>';
+}
+
+/* ---------- Staff: member details ---------- */
+function vMembers(){
+  const q = S.search.toLowerCase();
+  const rows = S.people.filter(p => p.role === 'member' && (S.showArchived || p.active))
+    .map(toClient).filter(c => !q || (c.name+' '+c.email+' '+c.phone+' '+c.coach).toLowerCase().includes(q));
+  const coachOpts = sel => '<option value="">Unassigned</option>' + S.staff.map(s => '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+esc(s.name)+'</option>').join('');
+  const ragOpts = sel => ['R','A','G'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+RAGNAME[r]+'</option>').join('');
+  const f = (c, field, type, val, cls) => '<input type="'+type+'" class="'+(cls||'')+'" data-field="'+field+'" data-id="'+c.id+'" value="'+esc(val)+'"'+(field==='full_name'?' placeholder="Add name"':'')+' aria-label="'+field.replace('_',' ')+' for '+esc(c.name)+'">';
+  return '<div class="top"><div><h1>Members</h1><p>Changes save as soon as you leave a box. New members appear here once they have been invited (see the setup guide).</p></div></div>' +
+    '<div class="card"><div class="bar"><input type="search" id="search" placeholder="Search name, email, phone or coach" value="'+esc(S.search)+'" aria-label="Search members">' +
+    '<label class="small muted"><input type="checkbox" id="showArchived" '+(S.showArchived?'checked':'')+'> Show archived</label></div>' +
+    '<div class="wrap mtable"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Accountability</th><th>Coach</th><th>Goal</th><th>kcal</th><th>Protein</th><th>Start date</th><th>Active</th></tr></thead><tbody>' +
+    (rows.map(c => '<tr class="'+(c.active?'':'archived')+'"><td>'+f(c,'full_name','text',(c.name===c.email||c.name==='New member')?'':c.name,'name')+'</td><td class="muted small">'+esc(c.email)+'</td><td>'+f(c,'phone','tel',c.phone,'tel')+'</td>' +
+      '<td><select data-field="rag" data-id="'+c.id+'">'+ragOpts(c.rag)+'</select></td><td><select data-field="coach_id" data-id="'+c.id+'">'+coachOpts(c.coachId)+'</select></td>' +
+      '<td><select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></td>' +
+      '<td>'+f(c,'kcal_target','number',c.kcalT)+'</td><td>'+f(c,'protein_target','number',c.protT)+'</td><td>'+f(c,'start_date','date',c.start)+'</td>' +
+      '<td><input type="checkbox" data-field="active" data-id="'+c.id+'" '+(c.active?'checked':'')+' aria-label="Active"></td></tr>').join('')
+     || '<tr><td colspan="10" class="empty">No members match.</td></tr>') + '</tbody></table></div></div>';
+}
+
+/* ---------- Admin: team and roles ---------- */
+function vTeam(){
+  const roleOpts = sel => ['member','coach','admin'].map(r => '<option value="'+r+'"'+(r===sel?' selected':'')+'>'+r[0].toUpperCase()+r.slice(1)+'</option>').join('');
+  return '<div class="top"><div><h1>Team and roles</h1><p>Members see only their own data. Coaches see every member. Admins can also change roles here.</p></div></div>' +
+    '<div class="card mt"><h3>Adding someone</h3><p class="small muted">In Supabase, go to Authentication, then Users, then Invite user, and enter their email. They get an email to sign in, and they appear below as a member. Change their role here if they are a coach.</p></div>' +
+    '<div class="card mt"><div class="wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead><tbody>' +
+    S.people.map(p => '<tr><td>'+esc(p.full_name || '(no name yet)')+'</td><td class="muted">'+esc(p.email)+'</td><td>'+
+      (p.id === S.me.id ? '<span class="muted small">Admin (you)</span>' : '<select data-field="role" data-id="'+p.id+'">'+roleOpts(p.role)+'</select>')+'</td></tr>').join('') +
+    '</tbody></table></div></div>';
+}
+
+/* =====================================================================
+   Saving
+   ===================================================================== */
+async function saveProfile(id, field, value){
+  const { error } = await sb.from('profiles').update({ [field]: value }).eq('id', id);
+  if (error){ toast('Not saved: ' + error.message); await loadStaffData(); render(); return false; }
+  const p = S.people.find(x => x.id === id); if (p) p[field] = value;
+  if (id === S.me.id) S.me[field] = value;
+  await loadStaffData(); render(); toast('Saved');
+  return true;
+}
+
+async function markDone(id, message){
+  const T = todayStr();
+  const r1 = await sb.from('profiles').update({ last_coach_contact:T }).eq('id', id);
+  if (r1.error){ toast('Not saved: ' + r1.error.message); return; }
+  await sb.from('contact_log').insert({ member_id:id, coach_id:S.me.id, contacted_on:T, message: message || '' });
+  const p = S.people.find(x => x.id === id); if (p) p.last_coach_contact = T;
+  S.members = S.people.filter(x => x.role === 'member' && x.active).map(toClient);
+  render(); toast('Check-in recorded for ' + first(byId(id)?.name));
+}
+
+/* =====================================================================
+   Events
+   ===================================================================== */
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
+  if (a === 'go'){ S.view = v; render(); }
+  else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
+  else if (a === 'loginAgain'){ S.loginSent = false; render(); }
+  else if (a === 'coachf'){ S.coachFilter = v; render(); }
+  else if (a === 'open' || a === 'sel'){ S.sel = id; S.intent = null; S.view = 'progress'; render(); if (a === 'open') window.scrollTo(0, 0); }
+  else if (a === 'done'){ el.disabled = true; await markDone(id); }
+  else if (a === 'intent'){ S.intent = v; S.draft = templateDraft(byId(S.sel), v); render(); }
+  else if (a === 'wa'){
+    const c = byId(S.sel), text = $('#draft').value.trim();
+    if (!text){ toast('Write a message first'); return; }
+    window.open('https://wa.me/' + normalisePhone(c.phone) + '?text=' + encodeURIComponent(text), '_blank', 'noopener');
+    if ($('#markDone').checked) await markDone(c.id, text); else toast('WhatsApp opened with your message');
+  }
+  else if (a === 'copy'){ const t = $('#draft').value; try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { $('#draft').select(); toast('Press Ctrl+C to copy'); } }
+});
+
+document.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (e.target.id === 'loginForm'){
+    const email = new FormData(e.target).get('email').trim();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    const { error } = await sb.auth.signInWithOtp({ email, options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
+    if (error){
+      S.loginErr = /signups not allowed|not found|otp_disabled/i.test(error.message)
+        ? 'That email is not set up yet. Ask the gym to add you.' : 'Could not send the link: ' + error.message;
+    } else { S.loginErr = ''; S.loginSent = true; }
+    render();
+  }
+  else if (e.target.id === 'logForm'){
+    const f = new FormData(e.target), num = k => f.get(k) === '' ? null : Number(f.get(k));
+    const row = { member_id:S.me.id, entry_date:f.get('date'), kcal_in:num('kcalIn'), kcal_out:num('kcalOut'), protein:num('protein'),
+      weight:num('weight'), body_fat:num('bf'), note:String(f.get('note') || '').trim() };
+    const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
+    const { error } = await sb.from('check_ins').upsert(row, { onConflict:'member_id,entry_date' });
+    if (error){ btn.disabled = false; toast('Not sent: ' + error.message); return; }
+    await loadMemberData(); render(); toast('Sent. Your coach can see it now.');
+  }
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'search'){ S.search = t.value; const pos = t.selectionStart; render(); const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos); }
+  else if (t.id === 'draft'){ S.draft = t.value; }
+});
+
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'formDate'){ S.formDate = t.value; render(); }
+  else if (t.id === 'markDone'){ S.markDone = t.checked; }
+  else if (t.id === 'showArchived'){ S.showArchived = t.checked; render(); }
+  else if (t.id === 'notes'){
+    const id = t.dataset.id, notes = t.value;
+    const { error } = await sb.from('coach_notes').upsert({ member_id:id, notes, updated_by:S.me.id, updated_at:new Date().toISOString() });
+    if (error) toast('Notes not saved: ' + error.message); else { S.notes[id] = notes; toast('Notes saved'); }
+    if (S.pending) render();
+  }
+  else if (t.dataset.field){
+    const field = t.dataset.field; let value = t.type === 'checkbox' ? t.checked : t.value.trim();
+    if (t.type === 'number'){ value = Number(value); if (!(value > 0)){ toast('Enter a number above 0'); render(); return; } }
+    if (field === 'coach_id' && value === '') value = null;
+    if (field === 'start_date' && !value){ render(); return; }
+    await saveProfile(t.dataset.id, field, value);
+  }
+});
+
+// Pick up any data that arrived while someone was typing.
+document.addEventListener('focusout', () => { if (S.pending) setTimeout(() => { if (S.pending && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) render(); }, 200); });
