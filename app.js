@@ -207,13 +207,19 @@ function renderMessage(msg, detail){
 }
 
 /* ---------- Sign in ---------- */
+const LOGO_SVG = '<svg viewBox="0 0 260 72" aria-hidden="true"> <g style="fill:var(--brand)"> <circle cx="12" cy="52" r="10"/><path d="M6 45C6 33 18 33 18 45" fill="none" stroke-width="4" style="stroke:var(--brand)"/> <circle cx="50" cy="52" r="10"/><path d="M44 45C44 33 56 33 56 45" fill="none" stroke-width="4" style="stroke:var(--brand)"/> <circle cx="31" cy="46" r="15" stroke-width="2.5" style="stroke:var(--panel)"/><path d="M22 35C22 17 40 17 40 35" fill="none" stroke-width="5" style="stroke:var(--brand)"/> </g> <text x="70" y="34" font-size="26" textLength="182" lengthAdjust="spacingAndGlyphs" fill="none" stroke-width="1.3" style="font-family:var(--head);stroke:var(--text)">MOVEMENT</text> <text x="70" y="58" font-size="12" textLength="182" lengthAdjust="spacing" style="font-family:var(--body);fill:var(--text)">LIFESTYLE &amp; FITNESS</text> </svg>';
 function vLogin(){
   const body = S.loginSent
-    ? '<h2>Check your email</h2><p class="muted">We have sent you a sign-in link. Open it on this device to continue. It can take a minute to arrive, so check your junk folder too.</p><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
-    : '<h2>Sign in</h2><p class="muted small">Enter the email address the gym has on file. We will email you a one-tap sign-in link, so there is no password to remember.</p>' +
-      '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" required></label>' +
+    ? '<h2>Check your email</h2><p class="muted">We\u2019ve sent you a sign-in link. Open it on this device to continue. It can take a minute to arrive, so check your junk folder too.</p><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
+    : '<h2>Welcome back</h2><p class="muted small">Sign in to log your daily check-in and see your progress. Enter the email the gym has for you and we\u2019ll send a one-tap sign-in link. No password needed.</p>' +
+      '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" placeholder="you@example.com" required></label>' +
       (S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '') + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
-  return '<div class="login"><h1>'+esc(GYM_SHORT_NAME)+' check-ins</h1><div class="card">'+body+'</div></div>';
+  return '<div class="landing"><div class="landing-in">' +
+    '<div class="landing-logo" role="img" aria-label="Movement Lifestyle and Fitness">'+LOGO_SVG+'</div>' +
+    '<p class="landing-tag">Member check-ins</p>' +
+    '<div class="card landing-card">'+body+'</div>' +
+    '<p class="landing-foot">Movement Lifestyle &amp; Fitness \u00B7 Small group personal training, Belfast</p>' +
+    '</div></div>';
 }
 
 /* ---------- Member: today's check-in ---------- */
