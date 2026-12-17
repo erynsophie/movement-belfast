@@ -109,7 +109,7 @@ const S = {
   people:[], staff:[], members:[], logs:{}, notes:{},
   sel:null, coachFilter:'all', search:'', showArchived:false,
   intent:null, draft:'', markDone:true, formDate:null,
-  loginSent:false, loginErr:'', channel:null, pending:false, onboard:false, onboardErr:'', onboardBusy:false
+  loginSent:false, loginEmail:'', verifying:false, loginErr:'', channel:null, pending:false, onboard:false, onboardErr:'', onboardBusy:false
 };
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -140,6 +140,29 @@ const evalFor = c => evaluate(c, logsOf(c.id), todayStr());
 /* =====================================================================
    Sign-in and data loading
    ===================================================================== */
+// Sign-in links land here as ?token_hash=...&type=... (or with an error after #).
+// Finishing the sign-in in the page means email scanners that open links can't use them up.
+(function handleSignInLink(){
+  const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
+  const tokenHash = q.get('token_hash'), type = q.get('type');
+  const errCode = h.get('error_code') || q.get('error_code');
+  const clean = () => history.replaceState(null, '', location.pathname);
+  if (errCode){
+    S.loginErr = errCode === 'otp_expired'
+      ? 'That sign-in link has expired or was already used. Enter your email to get a new one.'
+      : 'That sign-in link didn\u2019t work. Enter your email to get a new one.';
+    clean();
+  }
+  if (tokenHash && type){
+    S.verifying = true;
+    clean();
+    sb.auth.verifyOtp({ token_hash: tokenHash, type }).then(({ error }) => {
+      S.verifying = false;
+      if (error){ S.loginErr = 'That sign-in link has expired or was already used. Enter your email to get a new one.'; render(); }
+    });
+  }
+})();
+
 sb.auth.onAuthStateChange((event, session) => {
   const had = !!S.session;
   S.session = session;
@@ -229,11 +252,16 @@ function renderMessage(msg, detail){
 /* ---------- Sign in ---------- */
 const LOGO_SVG = '<svg viewBox="0 0 260 72" aria-hidden="true"> <g style="fill:var(--brand)"> <circle cx="12" cy="52" r="10"/><path d="M6 45C6 33 18 33 18 45" fill="none" stroke-width="4" style="stroke:var(--brand)"/> <circle cx="50" cy="52" r="10"/><path d="M44 45C44 33 56 33 56 45" fill="none" stroke-width="4" style="stroke:var(--brand)"/> <circle cx="31" cy="46" r="15" stroke-width="2.5" style="stroke:var(--panel)"/><path d="M22 35C22 17 40 17 40 35" fill="none" stroke-width="5" style="stroke:var(--brand)"/> </g> <text x="70" y="34" font-size="26" textLength="182" lengthAdjust="spacingAndGlyphs" fill="none" stroke-width="1.3" style="font-family:var(--head);stroke:var(--text)">MOVEMENT</text> <text x="70" y="58" font-size="12" textLength="182" lengthAdjust="spacing" style="font-family:var(--body);fill:var(--text)">LIFESTYLE &amp; FITNESS</text> </svg>';
 function vLogin(){
-  const body = S.loginSent
-    ? '<h2>Check your email</h2><p class="muted">We\u2019ve sent you a sign-in link. Open it on this device to continue. It can take a minute to arrive, so check your junk folder too.</p><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
+  const err = S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '';
+  const body = S.verifying
+    ? '<h2>Signing you in\u2026</h2><p class="muted">One moment.</p>'
+    : S.loginSent
+    ? '<h2>Check your email</h2><p class="muted small">We\u2019ve emailed <b>'+esc(S.loginEmail)+'</b>. Tap the button in the email, or type the code from it below. It can take a minute to arrive, so check your junk folder too.</p>' +
+      '<form id="codeForm" class="login-form"><label>Code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required></label>' + err +
+      '<button class="btn" type="submit">Sign in with code</button></form><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
     : '<h2>Welcome back</h2><p class="muted small">Sign in to log your daily check-in and see your progress. Enter the email the gym has for you and we\u2019ll send a one-tap sign-in link. No password needed.</p>' +
       '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" placeholder="you@example.com" required></label>' +
-      (S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '') + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
+      err + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
   return '<div class="landing"><div class="landing-in">' +
     '<div class="landing-logo" role="img" aria-label="Movement Lifestyle and Fitness">'+LOGO_SVG+'</div>' +
     '<p class="landing-tag">Member check-ins</p>' +
@@ -505,7 +533,7 @@ document.addEventListener('click', async e => {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   if (a === 'go'){ S.view = v; S.onboard = false; S.onboardErr = ''; render(); }
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
-  else if (a === 'loginAgain'){ S.loginSent = false; render(); }
+  else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
   else if (a === 'mtoggle'){ S.openMember = S.openMember === id ? null : id; render(); }
   else if (a === 'pause'){ const d = $('#pauseDate').value; if (!d || d <= todayStr()){ toast('Pick a date after today'); return; } await saveProfile(id, 'paused_until', d); }
@@ -533,8 +561,15 @@ document.addEventListener('submit', async e => {
     if (error){
       S.loginErr = /signups not allowed|not found|otp_disabled/i.test(error.message)
         ? 'That email is not set up yet. Ask the gym to add you.' : 'Could not send the link: ' + error.message;
-    } else { S.loginErr = ''; S.loginSent = true; }
+    } else { S.loginErr = ''; S.loginSent = true; S.loginEmail = email; }
     render();
+  }
+  else if (e.target.id === 'codeForm'){
+    const token = String(new FormData(e.target).get('code') || '').replace(/\D/g, '');
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    const { error } = await sb.auth.verifyOtp({ email:S.loginEmail, token, type:'email' });
+    if (error){ S.loginErr = 'That code didn\u2019t work. It may have expired or already been used. Check you typed the latest code, or use a different email to get a new one.'; render(); }
+    else { S.loginErr = ''; S.loginSent = false; }
   }
   else if (e.target.id === 'onboardForm'){ await onboardSubmit(e.target); }
   else if (e.target.id === 'logForm'){
