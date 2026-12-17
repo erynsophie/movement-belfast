@@ -1,7 +1,6 @@
 // Supabase Edge Function: invite-member
 // Lets coaches and admins onboard a new member from the portal.
 // It sends the invite email and saves their details in one go.
-// Deploy: Supabase > Edge Functions > Deploy a new function > Via Editor > name it invite-member > paste this > Deploy.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const cors = {
@@ -43,7 +42,8 @@ Deno.serve(async (req) => {
     });
 
     // 1. Who is asking? Only signed-in coaches and admins may onboard people.
-    const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const authHeader = req.headers.get('Authorization') || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
     const { data: who, error: whoErr } = await admin.auth.getUser(token);
     if (whoErr || !who?.user) return reply({ error: 'Please sign in again.' }, 401);
     const { data: me, error: meErr } = await admin.from('profiles').select('role').eq('id', who.user.id).maybeSingle();
@@ -54,15 +54,18 @@ Deno.serve(async (req) => {
     const b = await req.json();
     const email = String(b.email || '').trim().toLowerCase();
     const fullName = String(b.full_name || '').trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return reply({ error: 'Enter a valid email address.' }, 400);
-    if (!fullName) return reply({ error: 'Enter the member\u2019s name.' }, 400);
+    const at = email.indexOf('@');
+    const looksLikeEmail = at > 0 && email.indexOf('.', at) > at + 1 && !email.includes(' ');
+    if (!looksLikeEmail) return reply({ error: 'Enter a valid email address.' }, 400);
+    if (!fullName) return reply({ error: 'Enter the member name.' }, 400);
     const today = new Date().toISOString().slice(0, 10);
-    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.start_date)) ? String(b.start_date) : today;
+    const sd = String(b.start_date || '');
+    const startDate = sd.length === 10 && !isNaN(Date.parse(sd)) ? sd : today;
     const fields = {
       full_name: fullName,
       phone: String(b.phone || '').trim(),
       rag: ['R', 'A', 'G'].includes(b.rag) ? b.rag : 'G',
-      coach_id: /^[0-9a-f-]{36}$/i.test(String(b.coach_id || '')) ? b.coach_id : null,
+      coach_id: String(b.coach_id || '').length === 36 ? String(b.coach_id) : null,
       goal: ['lose', 'gain', 'maintain'].includes(b.goal) ? b.goal : 'lose',
       kcal_target: posInt(b.kcal_target, 2000),
       protein_target: posInt(b.protein_target, 120),
@@ -78,7 +81,8 @@ Deno.serve(async (req) => {
     });
     if (invErr || !inv?.user) {
       const msg = invErr?.message || 'Invite failed';
-      return reply({ error: /already been registered|already exists/i.test(msg) ? 'Someone with that email is already set up.' : msg }, 400);
+      const taken = msg.toLowerCase().includes('already');
+      return reply({ error: taken ? 'Someone with that email is already set up.' : msg }, 400);
     }
 
     // 4. Save their details on the new profile.
