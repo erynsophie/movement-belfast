@@ -6,6 +6,8 @@ import { GYM_SHORT_NAME } from './config.js';
    ===================================================================== */
 const DAY = 86400000;
 const CAD = { R: 1, A: 7, G: 14 };
+const POSES = [['front','Front'],['side','Side'],['back','Back']];
+const PHOTO_BUCKET = 'progress-photos';
 const RAGNAME = { R: 'Red, daily', A: 'Amber, weekly', G: 'Green, fortnightly' };
 const GOALNAME = { lose: 'Fat loss', gain: 'Muscle gain', maintain: 'Maintenance' };
 function fmtISO(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
@@ -109,6 +111,7 @@ const S = {
   people:[], staff:[], members:[], logs:{}, notes:{},
   sel:null, coachFilter:'all', search:'', showArchived:false,
   intent:null, draft:'', markDone:true, formDate:null,
+  photos:{}, photoUrls:{}, cmp:{}, lightbox:null, photoBusy:false, clientTab:'overview',
   loginSent:false, loginEmail:'', verifying:false, loginErr:'', channel:null, pending:false, onboard:false, onboardErr:'', onboardBusy:false
 };
 const $ = s => document.querySelector(s);
@@ -198,13 +201,16 @@ async function loadMemberData(){
     .gte('entry_date', addDays(todayStr(), -90)).order('entry_date');
   if (error){ toast('Could not load your entries: ' + error.message); return; }
   S.logs = { [S.me.id]: data.map(toLog) };
+  const ph = await sb.from('progress_photos').select('*').eq('member_id', S.me.id).order('taken_on');
+  S.photos = {}; (ph.data || []).forEach(r => (S.photos[r.member_id] ||= []).push(r));
 }
 
 async function loadStaffData(){
-  const [p, c, nt] = await Promise.all([
+  const [p, c, nt, ph] = await Promise.all([
     sb.from('profiles').select('*').order('full_name'),
     sb.from('check_ins').select('*').gte('entry_date', addDays(todayStr(), -60)).order('entry_date'),
-    sb.from('coach_notes').select('*')
+    sb.from('coach_notes').select('*'),
+    sb.from('progress_photos').select('*').order('taken_on')
   ]);
   const err = p.error || c.error || nt.error;
   if (err){ toast('Could not load data: ' + err.message); return; }
@@ -213,6 +219,7 @@ async function loadStaffData(){
   S.members = p.data.filter(x => x.role === 'member' && x.active).map(toClient);
   S.logs = {}; c.data.forEach(r => (S.logs[r.member_id] ||= []).push(toLog(r)));
   S.notes = {}; nt.data.forEach(r => { S.notes[r.member_id] = r.notes; });
+  S.photos = {}; (ph.data || []).forEach(r => (S.photos[r.member_id] ||= []).push(r));
   if (!S.members.some(m => m.id === S.sel)) S.sel = S.members[0]?.id || null;
 }
 
@@ -236,7 +243,7 @@ function stopLive(){ if (S.channel){ sb.removeChannel(S.channel); S.channel = nu
    Rendering
    ===================================================================== */
 function navItems(){
-  if (!isStaff()) return [['today','My check-in'],['mine','My progress']];
+  if (!isStaff()) return [['today','My check-in'],['mine','My progress'],['photos','My photos']];
   const items = [['checkins','Check-ins'],['progress','Progress'],['members','Members Database']];
   if (isAdmin()) items.push(['team','Team Settings']);
   return items;
@@ -252,9 +259,10 @@ function render(){
     (k==='checkins' && overdue ? '<span class="badge">'+overdue+'</span>' : '')+'</button>').join('');
   $('#who').innerHTML = '<div class="who"><b>'+esc(S.me.full_name || S.me.email)+'</b>'+esc({member:'Member',coach:'Coach',admin:'Admin'}[S.me.role])+
     '</div><p><button class="linkbtn" data-act="signout">Sign out</button></p>' + installHtml();
-  const views = { today:vToday, mine:vMine, checkins:vCheckins, progress:vProgress, members:vMembers, team:vTeam };
+  const views = { today:vToday, mine:vMine, photos:vPhotos, checkins:vCheckins, progress:vProgress, members:vMembers, team:vTeam };
   const v = views[S.view] && navItems().some(i => i[0] === S.view) ? views[S.view] : views[navItems()[0][0]];
-  $('#main').innerHTML = v();
+  $('#main').innerHTML = v() + lightboxHtml();
+  hydratePhotos();
 }
 function renderMessage(msg, detail){
   $('#side').hidden = true; $('#app').classList.add('solo');
@@ -368,6 +376,106 @@ function chart(title, series, o = {}){
   return '<div class="chart"><h4>'+title+'</h4>'+lg+svg+'</div>';
 }
 
+/* ---------- Progress photos ---------- */
+// Photos are stored privately in Supabase Storage under <client id>/..., so only that client and the coach can see them.
+const photosOf = id => S.photos[id] || [];
+function nearestWeight(id, date){
+  let best = null;
+  logsOf(id).forEach(l => { if (l.weight == null) return; const d = Math.abs(daysBetween(l.date, date)); if (d <= 3 && (!best || d < best.d)) best = { d, w:l.weight }; });
+  return best ? best.w : null;
+}
+function photosHtml(id, isMe){
+  const all = photosOf(id), T = todayStr();
+  const byDate = {}; all.forEach(p => (byDate[p.taken_on] ||= []).push(p));
+  const dates = Object.keys(byDate).sort().reverse();
+  const cmp = S.cmp[id] ||= {};
+  const pose = cmp.pose || 'front';
+  const poseDates = [...new Set(all.filter(p => p.pose === pose).map(p => p.taken_on))].sort();
+  const before = poseDates.includes(cmp.before) ? cmp.before : poseDates[0];
+  const after = poseDates.includes(cmp.after) ? cmp.after : poseDates[poseDates.length - 1];
+  const pick = (date) => all.find(p => p.taken_on === date && p.pose === pose);
+  const side = (label, date) => { const ph = pick(date), w = date ? nearestWeight(id, date) : null;
+    return '<figure class="cmpfig"><div class="ph">'+(ph ? '<img data-path="'+esc(ph.path)+'" alt="'+label+' photo, '+esc(fmtDate(date))+'" data-act="zoom" data-v="'+esc(ph.path)+'">' : '<span class="muted small">No photo</span>')+'</div>' +
+      '<figcaption><b>'+label+'</b> '+esc(fmtDate(date))+(w != null ? ' \u00B7 '+fmt1(w)+' kg' : '')+'</figcaption></figure>'; };
+  const dateSel = (which, val) => '<select data-cmp="'+which+'" data-id="'+id+'" aria-label="'+which+' date">'+poseDates.map(d => '<option value="'+d+'"'+(d===val?' selected':'')+'>'+esc(fmtDate(d))+'</option>').join('')+'</select>';
+  let diff = '';
+  if (before && after && before !== after){
+    const w1 = nearestWeight(id, before), w2 = nearestWeight(id, after), wk = Math.round(daysBetween(before, after) / 7);
+    diff = '<p class="small muted">'+wk+(wk===1?' week':' weeks')+' apart'+(w1 != null && w2 != null ? ' \u00B7 '+(w2-w1>0?'+':'')+fmt1(w2-w1)+' kg' : '')+'</p>';
+  }
+  const upload = '<details class="card photoup"'+(all.length ? '' : ' open')+'><summary><b>Add progress photos</b></summary>' +
+    '<form id="photoForm" data-id="'+id+'" class="mt"><p class="muted small">Same spot, same lighting and similar clothes each time makes the comparison much clearer. Photos are private: only you and '+'your coach'+' can see them.</p>' +
+    '<label class="small muted">Date taken<input type="date" name="taken_on" value="'+T+'" max="'+T+'" required></label>' +
+    '<div class="upgrid">'+POSES.map(([k,l]) => '<label class="upslot"><span>'+l+'</span><input type="file" name="'+k+'" accept="image/*"><em class="muted small" data-fname="'+k+'">Tap to choose</em></label>').join('')+'</div>' +
+    '<button class="btn mt" type="submit"'+(S.photoBusy?' disabled':'')+'>'+(S.photoBusy?'Uploading\u2026':'Upload photos')+'</button></form></details>';
+  const compare = poseDates.length ? '<div class="card mt"><div class="bar"><h3 class="grow">Before and after</h3><div class="chips">' +
+      POSES.map(([k,l]) => '<button class="chip'+(k===pose?' on':'')+'" data-act="cmpPose" data-id="'+id+'" data-v="'+k+'">'+l+'</button>').join('') + '</div></div>' +
+      '<div class="cmpsel"><label class="small muted">Before '+dateSel('before', before)+'</label><label class="small muted">After '+dateSel('after', after)+'</label></div>' +
+      '<div class="cmpgrid">'+side('Before', before)+side('After', after)+'</div>'+diff+'</div>'
+    : (all.length ? '<div class="card mt"><p class="muted small">No '+pose+' photos yet.</p></div>' : '');
+  const gallery = dates.length ? '<div class="card mt"><h3>All photos</h3>' + dates.map(d => '<div class="pday"><div class="small"><b>'+esc(fmtDate(d))+'</b>'+(nearestWeight(id, d) != null ? ' <span class="muted">\u00B7 '+fmt1(nearestWeight(id, d))+' kg</span>' : '')+'</div><div class="thumbs">' +
+      byDate[d].sort((a,b) => POSES.findIndex(x=>x[0]===a.pose) - POSES.findIndex(x=>x[0]===b.pose)).map(p => '<div class="thumb"><img data-path="'+esc(p.path)+'" alt="'+esc(p.pose)+' photo" data-act="zoom" data-v="'+esc(p.path)+'"><span>'+esc((POSES.find(x=>x[0]===p.pose)||['',p.pose])[1])+'</span>' +
+        '<button class="del" data-act="delPhoto" data-id="'+p.id+'" title="Delete photo" aria-label="Delete photo">\u00D7</button></div>').join('') + '</div></div>').join('') + '</div>'
+    : '<p class="empty">No photos yet'+(isMe ? '. Add your first set above. It\u2019s the best way to see progress the scales miss.' : '.')+'</p>';
+  return upload + compare + gallery;
+}
+function vPhotos(){
+  return '<div class="top"><div><h1>My photos</h1><p>Take front, side and back photos every few weeks to compare your progress.</p></div></div>' + photosHtml(S.me.id, true);
+}
+function lightboxHtml(){
+  return S.lightbox ? '<div class="lightbox" data-act="unzoom"><img data-path="'+esc(S.lightbox)+'" alt="Progress photo, full size"><button class="btn ghost sm" data-act="unzoom">Close</button></div>' : '';
+}
+// Private photos need short-lived links; fetch any we don't have yet, then show them.
+async function hydratePhotos(){
+  const imgs = [...document.querySelectorAll('img[data-path]')];
+  const need = [...new Set(imgs.map(i => i.dataset.path).filter(p => !S.photoUrls[p]))];
+  if (need.length){
+    const { data } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(need, 3600);
+    (data || []).forEach(r => { if (r.signedUrl) S.photoUrls[r.path] = r.signedUrl; });
+  }
+  imgs.forEach(i => { const u = S.photoUrls[i.dataset.path]; if (u && i.src !== u) i.src = u; });
+}
+// Shrink photos on the phone before uploading: faster on mobile data and keeps storage small.
+async function shrink(file){
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation:'from-image' }); }
+  catch { throw new Error('That photo format isn\u2019t supported. Please choose a JPG or PNG photo.'); }
+  const max = 1600, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  return await new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('Could not process that photo.')), 'image/jpeg', 0.82));
+}
+async function uploadPhotos(form){
+  const id = form.dataset.id, f = new FormData(form), date = f.get('taken_on');
+  const files = POSES.map(([k]) => [k, f.get(k)]).filter(([, file]) => file && file.size);
+  if (!files.length){ toast('Choose at least one photo'); return; }
+  S.photoBusy = true; render();
+  let done = 0;
+  try {
+    for (const [pose, file] of files){
+      const blob = await shrink(file);
+      const path = id + '/' + date + '-' + pose + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
+      const up = await sb.storage.from(PHOTO_BUCKET).upload(path, blob, { contentType:'image/jpeg' });
+      if (up.error) throw new Error(up.error.message);
+      const ins = await sb.from('progress_photos').insert({ member_id:id, taken_on:date, pose, path }).select().single();
+      if (ins.error){ await sb.storage.from(PHOTO_BUCKET).remove([path]); throw new Error(ins.error.message); }
+      (S.photos[id] ||= []).push(ins.data); done++;
+    }
+    toast(done + (done === 1 ? ' photo' : ' photos') + ' uploaded');
+    S.cmp[id] = { pose: files[0][0] };
+  } catch (e) { toast((done ? done + ' uploaded, then: ' : 'Not uploaded: ') + e.message); }
+  S.photoBusy = false; render();
+}
+async function deletePhoto(rowId){
+  const all = Object.values(S.photos).flat(), p = all.find(x => String(x.id) === String(rowId));
+  if (!p || !confirm('Delete this photo? This can\u2019t be undone.')) return;
+  const d = await sb.from('progress_photos').delete().eq('id', p.id);
+  if (d.error){ toast('Not deleted: ' + d.error.message); return; }
+  await sb.storage.from(PHOTO_BUCKET).remove([p.path]);
+  S.photos[p.member_id] = photosOf(p.member_id).filter(x => x.id !== p.id);
+  render(); toast('Photo deleted');
+}
+
 /* ---------- Staff: check-in tracker ---------- */
 function vCheckins(){
   const T = todayStr();
@@ -423,7 +531,8 @@ function vProgress(){
   '<div class="split"><div class="list" aria-label="Members">'+list+'</div><div class="card">' +
   '<label class="picker">Member<select id="memberPick">'+S.members.map(x => '<option value="'+x.id+'"'+(x.id===c.id?' selected':'')+'>'+esc(x.name)+'</option>').join('')+'</select></label>' +
   '<div class="bar"><div class="grow"><h2>'+esc(c.name)+'</h2><span class="muted small">Goal: '+GOALNAME[c.goal].toLowerCase()+', '+(c.coachId ? esc(coachLabel(c.coach)) : 'no coach yet')+'</span></div>'+ragChip(c.rag)+statusChip(st)+'</div>' +
-  pauseHtml(c, T) +
+  '<div class="tabs">'+[['overview','Overview'],['photos','Photos ('+photosOf(c.id).length+')']].map(([k,l]) => '<button class="tab'+(S.clientTab===k?' on':'')+'" data-act="ctab" data-v="'+k+'">'+l+'</button>').join('')+'</div>' +
+  (S.clientTab === 'photos' ? photosHtml(c.id, false) + '</div></div>' : pauseHtml(c, T) +
   '<div class="targets"><label>Calorie target<input type="number" min="1" data-field="kcal_target" data-id="'+c.id+'" value="'+c.kcalT+'"></label><label>Protein target (g)<input type="number" min="1" data-field="protein_target" data-id="'+c.id+'" value="'+c.protT+'"></label>' +
   '<label>Goal<select data-field="goal" data-id="'+c.id+'">'+Object.entries(GOALNAME).map(([k,l])=>'<option value="'+k+'"'+(c.goal===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>' +
   metricsHtml(stats) + chartsHtml(L, c, T) +
@@ -435,7 +544,7 @@ function vProgress(){
   '<div class="bar" style="margin-top:10px"><button class="btn wa" data-act="wa" '+(wa?'':'disabled')+'>Open in WhatsApp</button><button class="btn ghost" data-act="copy">Copy</button>' +
   '<label class="small muted"><input type="checkbox" id="markDone" '+(S.markDone?'checked':'')+'> Mark check-in done when I open WhatsApp</label></div>' +
   '<p class="muted small">'+(wa ? 'Opens WhatsApp with the message filled in for +'+esc(wa)+'. You press send.' : 'Add a phone number for this member in the Members Database first.')+'</p></div>' +
-  entriesTable(L) + '</div></div>';
+  entriesTable(L) + '</div></div>');
 }
 
 /* ---------- Staff: member details ---------- */
@@ -551,12 +660,17 @@ document.addEventListener('click', async e => {
   else if (a === 'hideInstall'){ try { localStorage.setItem('hideInstall', '1'); } catch {} render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
+  else if (a === 'ctab'){ S.clientTab = v; render(); }
+  else if (a === 'cmpPose'){ S.cmp[id] = { pose:v }; render(); }
+  else if (a === 'zoom'){ S.lightbox = v; render(); }
+  else if (a === 'unzoom'){ S.lightbox = null; render(); }
+  else if (a === 'delPhoto'){ e.stopPropagation(); await deletePhoto(id); }
   else if (a === 'mtoggle'){ S.openMember = S.openMember === id ? null : id; render(); }
   else if (a === 'pause'){ const d = $('#pauseDate').value; if (!d || d <= todayStr()){ toast('Pick a date after today'); return; } await saveProfile(id, 'paused_until', d); }
   else if (a === 'resume'){ await saveProfile(id, 'paused_until', null); }
   else if (a === 'onboardOpen'){ S.onboard = true; S.onboardErr = ''; render(); document.querySelector('#onboardForm input')?.focus(); }
   else if (a === 'onboardClose'){ S.onboard = false; S.onboardErr = ''; render(); }
-  else if (a === 'open' || a === 'sel'){ S.sel = id; S.intent = null; S.view = 'progress'; render(); if (a === 'open') window.scrollTo(0, 0); }
+  else if (a === 'open' || a === 'sel'){ S.sel = id; S.intent = null; S.clientTab = 'overview'; S.view = 'progress'; render(); if (a === 'open') window.scrollTo(0, 0); }
   else if (a === 'done'){ el.disabled = true; await markDone(id); }
   else if (a === 'intent'){ S.intent = v; S.draft = templateDraft(byId(S.sel), v); render(); }
   else if (a === 'wa'){
@@ -588,6 +702,7 @@ document.addEventListener('submit', async e => {
     else { S.loginErr = ''; S.loginSent = false; }
   }
   else if (e.target.id === 'onboardForm'){ await onboardSubmit(e.target); }
+  else if (e.target.id === 'photoForm'){ await uploadPhotos(e.target); }
   else if (e.target.id === 'logForm'){
     const f = new FormData(e.target), num = k => f.get(k) === '' ? null : Number(f.get(k));
     const row = { member_id:S.me.id, entry_date:f.get('date'), kcal_in:num('kcalIn'), kcal_out:num('kcalOut'), protein:num('protein'),
@@ -617,7 +732,9 @@ document.addEventListener('change', async e => {
     if (low) wrap.querySelector('textarea').focus();
   }
   else if (t.id === 'markDone'){ S.markDone = t.checked; }
-  else if (t.id === 'memberPick'){ S.sel = t.value; S.intent = null; render(); }
+  else if (t.id === 'memberPick'){ S.sel = t.value; S.intent = null; S.clientTab = 'overview'; render(); }
+  else if (t.dataset.cmp){ const c = S.cmp[t.dataset.id] ||= {}; c[t.dataset.cmp] = t.value; render(); }
+  else if (t.type === 'file' && t.closest('#photoForm')){ const em = document.querySelector('[data-fname="'+t.name+'"]'); if (em) em.textContent = t.files[0] ? '\u2713 ' + t.files[0].name : 'Tap to choose'; t.closest('.upslot').classList.toggle('has', !!t.files[0]); }
   else if (t.id === 'showArchived'){ S.showArchived = t.checked; render(); }
   else if (t.id === 'notes'){
     const id = t.dataset.id, notes = t.value;

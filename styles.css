@@ -335,3 +335,38 @@
   .install span{flex:1 1 140px}
   @media (display-mode: standalone){ body{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)} }
   @media (max-width:900px){ .side-note{flex-wrap:wrap} }
+
+  /* ---------- Client tabs ---------- */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:6px 0 12px}
+  .tab{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;color:var(--muted);cursor:pointer;font-weight:600}
+  .tab.on{color:var(--text);border-bottom-color:var(--brand)}
+
+  /* ---------- Photos ---------- */
+  .photoup summary{cursor:pointer}
+  .upgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+  .upslot{position:relative;display:grid;place-items:center;text-align:center;gap:4px;border:1px dashed var(--line);border-radius:10px;padding:16px 6px;cursor:pointer;background:var(--panel2);min-height:96px}
+  .upslot span{font-weight:700}
+  .upslot.has{border-style:solid;border-color:var(--brand)}
+  .upslot input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+  .upslot em{font-style:normal;word-break:break-all}
+  .cmpsel{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .cmpsel label{display:grid;gap:4px}
+  .cmpgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cmpfig{margin:0}
+  .cmpfig .ph{aspect-ratio:3/4;background:var(--panel2);border-radius:8px;overflow:hidden;display:grid;place-items:center}
+  .cmpfig img{width:100%;height:100%;object-fit:cover;cursor:zoom-in}
+  .cmpfig figcaption{font-size:12px;margin-top:4px;color:var(--muted)}
+  .cmpfig figcaption b{color:var(--text)}
+  .pday{padding:8px 0;border-top:1px solid var(--line)}
+  .pday:first-of-type{border-top:0}
+  .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+  .thumb{position:relative;width:96px}
+  .thumb img{width:96px;height:128px;object-fit:cover;border-radius:8px;background:var(--panel2);display:block;cursor:zoom-in}
+  .thumb span{font-size:11px;color:var(--muted)}
+  .thumb .del{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:15px;line-height:1}
+  .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:20;display:grid;place-items:center;gap:10px;padding:20px;cursor:zoom-out}
+  .lightbox img{max-width:100%;max-height:82vh;border-radius:8px}
+  .cmpgrid{max-width:620px}
+  .thumbs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:330px}
+  .thumb,.thumb img{width:100%}
+  .thumb img{height:auto;aspect-ratio:3/4}
