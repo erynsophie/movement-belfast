@@ -163,6 +163,19 @@ const evalFor = c => evaluate(c, logsOf(c.id), todayStr());
   }
 })();
 
+// ---------- Installable app ----------
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.me) render(); });
+addEventListener('appinstalled', () => { S.installEvt = null; toast('Installed. Open it from your home screen.'); render(); });
+function installHtml(){
+  if (isStandalone() || (() => { try { return localStorage.getItem('hideInstall') === '1'; } catch { return false; } })()) return '';
+  if (S.installEvt) return '<div class="install"><span>Get the app on your phone</span><button class="btn sm" data-act="install">Install app</button><button class="linkbtn small" data-act="hideInstall">Not now</button></div>';
+  if (isIOS) return '<div class="install"><span>Add to your home screen: tap <b>Share</b> \u2191 then <b>Add to Home Screen</b></span><button class="linkbtn small" data-act="hideInstall">Hide</button></div>';
+  return '';
+}
+
 sb.auth.onAuthStateChange((event, session) => {
   const had = !!S.session;
   S.session = session;
@@ -238,7 +251,7 @@ function render(){
   $('#nav').innerHTML = navItems().map(([k,l]) => '<button data-act="go" data-v="'+k+'" class="'+(S.view===k?'on':'')+'">'+l+
     (k==='checkins' && overdue ? '<span class="badge">'+overdue+'</span>' : '')+'</button>').join('');
   $('#who').innerHTML = '<div class="who"><b>'+esc(S.me.full_name || S.me.email)+'</b>'+esc({member:'Member',coach:'Coach',admin:'Admin'}[S.me.role])+
-    '</div><p><button class="linkbtn" data-act="signout">Sign out</button></p>';
+    '</div><p><button class="linkbtn" data-act="signout">Sign out</button></p>' + installHtml();
   const views = { today:vToday, mine:vMine, checkins:vCheckins, progress:vProgress, members:vMembers, team:vTeam };
   const v = views[S.view] && navItems().some(i => i[0] === S.view) ? views[S.view] : views[navItems()[0][0]];
   $('#main').innerHTML = v();
@@ -258,6 +271,7 @@ function vLogin(){
     : S.loginSent
     ? '<h2>Check your email</h2><p class="muted small">We\u2019ve emailed <b>'+esc(S.loginEmail)+'</b>. Tap the button in the email, or type the code from it below. It can take a minute to arrive, so check your junk folder too.</p>' +
       '<form id="codeForm" class="login-form"><label>Code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required></label>' + err +
+      (isStandalone() ? '<p class="small" style="color:var(--brand2)">You\u2019re using the app, so type the code rather than tapping the email button. The button opens your browser instead.</p>' : '') +
       '<button class="btn" type="submit">Sign in with code</button></form><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
     : '<h2>Welcome back</h2><p class="muted small">Sign in to log your daily check-in and see your progress. Enter the email the gym has for you and we\u2019ll send a one-tap sign-in link. No password needed.</p>' +
       '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" placeholder="you@example.com" required></label>' +
@@ -533,6 +547,8 @@ document.addEventListener('click', async e => {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   if (a === 'go'){ S.view = v; S.onboard = false; S.onboardErr = ''; render(); }
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
+  else if (a === 'install'){ S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); }
+  else if (a === 'hideInstall'){ try { localStorage.setItem('hideInstall', '1'); } catch {} render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
   else if (a === 'mtoggle'){ S.openMember = S.openMember === id ? null : id; render(); }
