@@ -156,14 +156,9 @@ const evalFor = c => evaluate(c, logsOf(c.id), todayStr());
       : 'That sign-in link didn\u2019t work. Enter your email to get a new one.';
     clean();
   }
-  if (tokenHash && type){
-    S.verifying = true;
-    clean();
-    sb.auth.verifyOtp({ token_hash: tokenHash, type }).then(({ error }) => {
-      S.verifying = false;
-      if (error){ S.loginErr = 'That sign-in link has expired or was already used. Enter your email to get a new one.'; render(); }
-    });
-  }
+  // Don't sign in automatically: email security scanners open links in a real browser and would use up
+  // the one-time token (and the code that shares it). A real person taps the button instead.
+  if (tokenHash && type){ S.pendingLink = { tokenHash, type }; clean(); }
 })();
 
 // ---------- Installable app ----------
@@ -284,6 +279,9 @@ function vLogin(){
   const err = S.loginErr ? '<p class="err">'+esc(S.loginErr)+'</p>' : '';
   const body = S.verifying
     ? '<h2>Signing you in\u2026</h2><p class="muted">One moment.</p>'
+    : S.pendingLink
+    ? '<h2>'+(S.pendingLink.type === 'invite' ? 'Welcome!' : 'Almost there')+'</h2><p class="muted small">Tap the button to finish signing in.</p>' + err +
+      '<button class="btn" data-act="finishLink">Finish signing in</button>'
     : S.loginSent
     ? (S.loginEmail ? '<h2>Check your email</h2><p class="muted small">We\u2019ve emailed <b>'+esc(S.loginEmail)+'</b>. Type the code from the <b>newest</b> email below, or tap its button. It can take a minute to arrive, so check your junk folder too.</p>' : '<h2>Enter your code</h2><p class="muted small">Type your email and the code from your <b>most recent</b> sign-in email.</p>') +
       '<form id="codeForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" value="'+esc(S.loginEmail)+'" required></label><label>Code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required></label>' + err +
@@ -667,6 +665,13 @@ document.addEventListener('click', async e => {
   else if (a === 'install'){ S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); }
   else if (a === 'hideInstall'){ try { localStorage.setItem('hideInstall', '1'); } catch {} render(); }
   else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; clearPending(); render(); }
+  else if (a === 'finishLink'){
+    const pl = S.pendingLink; S.verifying = true; S.loginErr = ''; render();
+    const { error } = await sb.auth.verifyOtp({ token_hash: pl.tokenHash, type: pl.type });
+    S.verifying = false; S.pendingLink = null;
+    if (error){ S.loginErr = 'That sign-in link has expired or was already used. Enter your email to get a new code.'; render(); }
+    else clearPending();
+  }
   else if (a === 'haveCode'){ S.loginSent = true; S.loginErr = ''; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
   else if (a === 'ctab'){ S.clientTab = v; render(); }
