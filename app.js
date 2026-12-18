@@ -179,6 +179,14 @@ function installHtml(){
   return '';
 }
 
+// Remember which email is signing in, so the code box survives the app restarting while you check your email.
+const store = { get(k){ try { return localStorage.getItem(k); } catch { return null; } }, set(k, v){ try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
+(function restorePendingSignIn(){
+  const em = store.get('pendingEmail'), at = Number(store.get('pendingAt') || 0);
+  if (em && Date.now() - at < 60 * 60 * 1000){ S.loginEmail = em; S.loginSent = true; }
+})();
+function clearPending(){ store.set('pendingEmail', null); store.set('pendingAt', null); }
+
 sb.auth.onAuthStateChange((event, session) => {
   const had = !!S.session;
   S.session = session;
@@ -277,13 +285,13 @@ function vLogin(){
   const body = S.verifying
     ? '<h2>Signing you in\u2026</h2><p class="muted">One moment.</p>'
     : S.loginSent
-    ? '<h2>Check your email</h2><p class="muted small">We\u2019ve emailed <b>'+esc(S.loginEmail)+'</b>. Tap the button in the email, or type the code from it below. It can take a minute to arrive, so check your junk folder too.</p>' +
-      '<form id="codeForm" class="login-form"><label>Code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required></label>' + err +
+    ? (S.loginEmail ? '<h2>Check your email</h2><p class="muted small">We\u2019ve emailed <b>'+esc(S.loginEmail)+'</b>. Type the code from the <b>newest</b> email below, or tap its button. It can take a minute to arrive, so check your junk folder too.</p>' : '<h2>Enter your code</h2><p class="muted small">Type your email and the code from your <b>most recent</b> sign-in email.</p>') +
+      '<form id="codeForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" value="'+esc(S.loginEmail)+'" required></label><label>Code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required></label>' + err +
       (isStandalone() ? '<p class="small" style="color:var(--brand2)">You\u2019re using the app, so type the code rather than tapping the email button. The button opens your browser instead.</p>' : '') +
-      '<button class="btn" type="submit">Sign in with code</button></form><button class="btn ghost" data-act="loginAgain">Use a different email</button>'
+      '<button class="btn" type="submit">Sign in with code</button></form><button class="btn ghost" data-act="loginAgain">Send a new code</button>'
     : '<h2>Welcome back</h2><p class="muted small">Sign in to log your daily check-in and see your progress. Enter the email the gym has for you and we\u2019ll send a one-tap sign-in link. No password needed.</p>' +
       '<form id="loginForm" class="login-form"><label>Email<input type="email" name="email" autocomplete="email" placeholder="you@example.com" required></label>' +
-      err + '<button class="btn" type="submit">Email me a sign-in link</button></form>';
+      err + '<button class="btn" type="submit">Email me a sign-in link</button></form><button class="linkbtn small" data-act="haveCode">I already have a code</button>';
   return '<div class="landing"><div class="landing-in">' +
     '<div class="landing-logo" role="img" aria-label="Movement Lifestyle and Fitness">'+LOGO_SVG+'</div>' +
     '<p class="landing-tag">Member check-ins</p>' +
@@ -658,7 +666,8 @@ document.addEventListener('click', async e => {
   else if (a === 'signout'){ await sb.auth.signOut(); S.session = null; S.me = null; S.view = null; stopLive(); render(); }
   else if (a === 'install'){ S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); }
   else if (a === 'hideInstall'){ try { localStorage.setItem('hideInstall', '1'); } catch {} render(); }
-  else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; render(); }
+  else if (a === 'loginAgain'){ S.loginSent = false; S.loginErr = ''; clearPending(); render(); }
+  else if (a === 'haveCode'){ S.loginSent = true; S.loginErr = ''; render(); }
   else if (a === 'coachf'){ S.coachFilter = v; render(); }
   else if (a === 'ctab'){ S.clientTab = v; render(); }
   else if (a === 'cmpPose'){ S.cmp[id] = { pose:v }; render(); }
@@ -689,17 +698,30 @@ document.addEventListener('submit', async e => {
     const btn = e.target.querySelector('button'); btn.disabled = true;
     const { error } = await sb.auth.signInWithOtp({ email, options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
     if (error){
-      S.loginErr = /signups not allowed|not found|otp_disabled/i.test(error.message)
+      S.loginErr = /security purposes|rate limit|after \d+ seconds/i.test(error.message)
+        ? 'A code was sent less than a minute ago. Use the code from that email: tap \u201CI already have a code\u201D below.'
+        : /signups not allowed|not found|otp_disabled/i.test(error.message)
         ? 'We couldn\u2019t send a link to that email. If you\u2019ve just been invited, open the invite email from Movement and tap the button in it first. Otherwise, check the spelling or ask your coach to check the email they have for you.' : 'Could not send the link: ' + error.message;
-    } else { S.loginErr = ''; S.loginSent = true; S.loginEmail = email; }
+    } else { S.loginErr = ''; S.loginSent = true; S.loginEmail = email; store.set('pendingEmail', email); store.set('pendingAt', String(Date.now())); }
     render();
   }
   else if (e.target.id === 'codeForm'){
-    const token = String(new FormData(e.target).get('code') || '').replace(/\D/g, '');
-    const btn = e.target.querySelector('button'); btn.disabled = true;
-    const { error } = await sb.auth.verifyOtp({ email:S.loginEmail, token, type:'email' });
-    if (error){ S.loginErr = 'That code didn\u2019t work. It may have expired or already been used. Check you typed the latest code, or use a different email to get a new one.'; render(); }
-    else { S.loginErr = ''; S.loginSent = false; }
+    const fd = new FormData(e.target), token = String(fd.get('code') || '').replace(/\D/g, ''), email = String(fd.get('email') || '').trim().toLowerCase();
+    S.loginEmail = email;
+    const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
+    let { error } = await sb.auth.verifyOtp({ email, token, type:'email' });
+    if (error && !/expired|invalid/i.test(error.message || '')) ({ error } = await sb.auth.verifyOtp({ email, token, type:'signup' }));
+    if (error && /expired|invalid/i.test(error.message || '')){
+      const r2 = await sb.auth.verifyOtp({ email, token, type:'signup' }); if (!r2.error) error = null;
+    }
+    if (error){
+      const m = error.message || '';
+      S.loginErr = /expired|invalid/i.test(m)
+        ? 'That code has expired or isn\u2019t the latest one. Each new email cancels the codes before it, so use the code from your newest email. Codes last an hour.'
+        : 'That code didn\u2019t work: ' + m;
+      render();
+    }
+    else { S.loginErr = ''; S.loginSent = false; clearPending(); }
   }
   else if (e.target.id === 'onboardForm'){ await onboardSubmit(e.target); }
   else if (e.target.id === 'photoForm'){ await uploadPhotos(e.target); }
